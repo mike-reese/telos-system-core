@@ -1,0 +1,127 @@
+# Design
+
+telos-system-core takes one declarative prompt and works toward it with no person in the loop. The
+environment it works in reveals information over time. Each time new information arrives,
+telos-system-core revises what it holds true, decides the next work, and gives that work, with the
+context it needs, to an agent. The agent acts. What the agent reports, and what it was
+observed to do, comes back as new information. It is one Rust binary: each step is a trait,
+each form an implementation of it, and the composition root builds one form per step from the
+configuration.
+
+## Two loops
+
+The **outer loop** is telos-system-core. It turns information into Truth and Truth into the next
+work order. The **inner loop** is an existing agent tool (codex-cli or claude-code) in a real
+workspace, with a shell, a browser, and the network. The agent acts on the environment itself,
+as it chooses. telos-system-core never acts on the environment.
+
+```
+prompt │ work result │ captured exchanges
+  → capture            the agent reaches the environment through a recording proxy
+  → ingest             each input becomes an information record with its source
+  → interpret          records become typed parts
+  → retain             records and parts are appended to Knowledge
+  → truth_evidence     which statements the new parts bear on
+  → truth_judgment     a proposed change to the Truth
+  → truth_commit       the change is checked and written as one revision
+  → decide             done │ one work order │ blocked, with a confidence
+  → confidence_gate    the decision is checked against the Truth and the threshold
+  → context_retrieve   candidate items for the work order
+  → context_select     the items that govern the work, inside a budget
+  → context_assemble   the brief the agent reads
+  → agent              the inner loop; its result goes back to ingest
+```
+
+## Steps, forms, and the configuration
+
+Each step is a slot. Each slot has a `null_form` and a standard form. The configuration picks
+one form for each slot. Only the composition root reads the configuration.
+
+With every slot at `null_form`, telos-system-core adds nothing: the prompt goes to the agent
+verbatim, the agent works once, and the loop ends. That is the plain agent, the floor that
+every other form is compared with.
+
+Each step is one of two kinds.
+
+- **Learned (G).** Open-ended judgment: interpret, truth_evidence, truth_judgment, decide,
+  context_retrieve, context_select. The standard form is one prompted model call through the
+  configured agent tool, with no tools. A mechanical check validates every reply. An invalid
+  reply is asked again once, then the loop fails.
+- **Mechanical (M).** Rules that must not depend on a model: capture, ingest, retain,
+  truth_commit, confidence_gate, context_assemble. The standard form is code.
+
+| Slot | Kind | `null_form` | Standard form |
+| --- | --- | --- | --- |
+| `capture` | M | The agent gets the environment's address. Nothing is captured. | `proxy`: a recording proxy in front of the environment. Each exchange becomes a record whose source is the environment. |
+| `ingest` | M | Each input becomes one record, raw, with no source. | `envelope`: the prompt, the agent's summary and assertions, each reported observation, each capability, and each captured exchange become separate records with a principal and a channel. |
+| `interpret` | G | Each record becomes one part of kind `unknown`. | `model`: records become atomic parts: observation, assertion, request, constraint, capability, artifact. |
+| `retain` | M | Nothing is kept in Knowledge; records and parts live for one pass. | `dolt`: records and parts are appended to Knowledge with lineage. One commit per pass. |
+| `truth_evidence` | G | Every current statement. | `model`: the statements each new part bears on. Requests are always included. |
+| `truth_judgment` | G | Each new part becomes one accepted statement, with no judgment. | `model`: add, supersede, dispute, or retire statements, each with its support. |
+| `truth_commit` | M | Every structurally valid operation is applied. | `validated`: support must exist, targets must be current at the expected version, and the authority rule holds. |
+| `decide` | G | The first work order is the prompt itself; after one work result, done. | `model`: route and one work order with its reason, done condition, action class, and confidence. |
+| `confidence_gate` | M | The decision passes as is. | `threshold`: "done" needs an accepted statement; an irreversible order below the threshold becomes an investigation. |
+| `context_retrieve` | G | Every current statement. | `model`: statements and Knowledge records that might govern the work. Requests, constraints, and capabilities are always included. |
+| `context_select` | G | Every candidate, no budget. | `model`: governing and supporting items, cut to the token budget. |
+| `context_assemble` | M | The goal only, and the environment's address. | `structured`: goal, done condition, constraints, Truth, records as files, capabilities, and the report format. |
+
+The agent is a control, `agent_harness`, the same for every configuration of a comparison:
+`none` (no agent runs; the brief is written to the work order's directory), `codex-cli`, or
+`claude-code`. The model calls of the learned steps use the same tool and model.
+
+## What is kept, and where
+
+Dolt is the store. One database, `knowledge`, served by `dolt sql-server` inside the process's
+container. Every write is a Dolt commit, so every Truth revision can be read back.
+
+| Table | Holds |
+| --- | --- |
+| `information` | Each record: its source (principal, channel), the work order it came from, its content and hash. Append-only. |
+| `components` | Each part a record was interpreted into, with its record. Append-only. |
+| `statements` | The Truth. One row per version of a statement. `current` marks the current version. Nothing is deleted. |
+| `revisions` | One row per Truth revision: operations applied, rejected, and downgraded. |
+| `rejections` | Each rejected operation and why. |
+| `work_orders` | Each work order, its brief, and the brief's size. |
+| `session_events` | Every raw event line of every agent session, in order. |
+
+When a prompt's loop ends, the database directory is copied into the telemetry directory as
+`knowledge/`, so it can be read after the container is gone.
+
+## The rules the mechanical steps keep
+
+1. **A source is fixed by the runtime, never by a model.** The prompt's principal is `owner`.
+   What the agent writes is `agent`. What the proxy records is `environment`.
+2. **An assertion is not an observation.** The agent's summary, conclusions, and "done" are
+   assertions. A statement is `accepted` only when its support holds an observation, a record
+   from the environment, or a record from the owner. Otherwise it is downgraded to `asserted`.
+3. **Truth changes by revision, never by recomputation.** Each pass proposes a delta. The
+   commit checks it and writes one revision. A superseded or retired statement keeps its rows.
+4. **"Done" needs evidence.** The gate refuses "done" unless the decision cites an accepted
+   statement. After a set number of refusals in a row, the loop stops as blocked.
+5. **No guessing through an irreversible action.** An order whose action class is
+   `irreversible` and whose confidence is below the configured threshold becomes an
+   investigation that must not take the action.
+6. **A budget never removes meaning silently.** Every item cut from a brief, and every record
+   not interpreted, is listed in the step's record.
+
+## Telemetry
+
+Every step writes one `step` record: the pass, the form, the duration, the model calls with
+their exact prompts, replies, and token counts, what the step read (ids and counts), and what
+it produced. The agent's session is recorded twice: raw, line by line, in `session_events`;
+and as one `agent_action` record per tool call, with the command, file, or address it used.
+Each captured exchange is one `exchange` record. Measurements carry the running totals:
+tokens by step and in total, seconds by step, passes, work orders, Truth size, rejections,
+gate interventions, and the size of each brief.
+
+`telos-system-core inspect <telemetry dir>` reads that record back. It shows, for each pass, what
+each step read and produced and what it cost, and for each work order what the brief offered
+and what the agent actually read: brief files, other workspace files, the environment, and
+the web. Classification happens when the report is made; nothing classified is stored.
+
+## Limits of this version
+
+- The agent can bypass the proxy if it finds the environment's own address.
+- A private profile of the owner is not read yet.
+- Knowledge starts empty for each process. Snapshots are not built.
+- The learned steps are prompted frontier-model calls. None is trained.

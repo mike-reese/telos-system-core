@@ -1,0 +1,46 @@
+# The telos-system-core image. It builds with no build argument from the tree of one commit and
+# the named context `contracts`, which holds the contract's JSON schemas. It carries no label
+# and no credential.
+
+# The build stage compiles the binary against the contract's schemas.
+FROM rust:1-bookworm AS build
+COPY --from=contracts telos_contracts/schemas /opt/contracts/schemas
+ENV CONTRACT_SCHEMAS=/opt/contracts/schemas
+WORKDIR /src
+# The dependencies first, in their own layer, so a change of the code rebuilds only the crate.
+COPY Cargo.toml Cargo.lock build.rs ./
+RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs \
+ && cargo build --release --locked && rm -rf src
+COPY src src
+RUN touch src/main.rs src/lib.rs && cargo build --release --locked
+
+# The run stage: the binary, Dolt, the two agent tools, Playwright with Chromium, and curl.
+FROM node:22-bookworm-slim
+ENV DEBIAN_FRONTEND=noninteractive PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    NODE_PATH=/usr/local/lib/node_modules
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl ca-certificates git jq \
+ && rm -rf /var/lib/apt/lists/*
+# The user `agent`, uid 1000, home `/home/agent`: the node image's `node` user, renamed. The
+# login files are placed into the home before start; the image makes none of them.
+RUN usermod -l agent -d /home/agent -m node && groupmod -n agent node \
+ && mkdir -p /workspace /telemetry \
+ && chown agent:agent /workspace /telemetry
+# Dolt, the store.
+RUN curl -fsSL https://github.com/dolthub/dolt/releases/download/v2.3.5/dolt-linux-amd64.tar.gz \
+    | tar -xz -C /tmp \
+ && mv /tmp/dolt-linux-amd64/bin/dolt /usr/local/bin/dolt \
+ && rm -rf /tmp/dolt-linux-amd64 \
+ && dolt version
+# The two agent tools, and Playwright with Chromium for the agent.
+RUN npm install -g @openai/codex @anthropic-ai/claude-code playwright \
+ && npx playwright install --with-deps chromium \
+ && chmod -R a+rX /ms-playwright \
+ && npm cache clean --force \
+ && rm -rf /var/lib/apt/lists/* \
+ && codex --version && claude --version
+COPY --from=build /src/target/release/telos-system-core /usr/local/bin/telos-system-core
+COPY docker/start.sh /usr/local/bin/telos-system-core-start
+RUN chmod +x /usr/local/bin/telos-system-core-start
+ENTRYPOINT ["/usr/local/bin/telos-system-core-start"]
+CMD ["serve"]
