@@ -277,7 +277,7 @@ pub fn build_system(
     let c = &configuration;
     let capture: Box<dyn Capture> = match form("capture") {
         "proxy" => Box::new(
-            CaptureProxy::start(environment_url, param(c, "capture", "max_body_chars"))
+            CaptureProxy::start(environment_url)
                 .map_err(|e| BuildError(format!("the capture proxy did not start: {e}")))?,
         ),
         _ => Box::new(NoCapture {
@@ -287,18 +287,13 @@ pub fn build_system(
     let forms = Forms {
         capture,
         ingest: match form("ingest") {
-            "envelope" => Box::new(EnvelopeIngest {
-                ids: ids.clone(),
-                max_evidence_chars: param(c, "ingest", "max_evidence_chars"),
-            }),
+            "envelope" => Box::new(EnvelopeIngest { ids: ids.clone() }),
             _ => Box::new(NullIngest { ids: ids.clone() }),
         },
         interpret: match form("interpret") {
             "model" => Box::new(ModelInterpret {
                 ids: ids.clone(),
                 client: client.clone(),
-                max_record_chars: param(c, "interpret", "max_record_chars"),
-                max_batch_chars: param(c, "interpret", "max_batch_chars"),
             }),
             _ => Box::new(NullInterpret { ids: ids.clone() }),
         },
@@ -313,14 +308,12 @@ pub fn build_system(
         truth_evidence: match form("truth_evidence") {
             "model" => Box::new(ModelEvidence {
                 client: client.clone(),
-                max_statement_chars: param(c, "truth_evidence", "max_statement_chars"),
             }),
             _ => Box::new(NullEvidence),
         },
         truth_judgment: match form("truth_judgment") {
             "model" => Box::new(ModelJudgment {
                 client: client.clone(),
-                max_part_chars: param(c, "truth_judgment", "max_part_chars"),
             }),
             _ => Box::new(NullJudgment),
         },
@@ -345,22 +338,17 @@ pub fn build_system(
             "model" => Box::new(ModelRetrieve {
                 client: client.clone(),
                 store: store.clone(),
-                max_label_chars: param(c, "context_retrieve", "max_label_chars"),
             }),
             _ => Box::new(NullRetrieve),
         },
         context_select: match form("context_select") {
             "model" => Box::new(ModelSelect {
                 client: client.clone(),
-                token_budget: param(c, "context_select", "token_budget"),
-                max_item_chars: param(c, "context_select", "max_item_chars"),
             }),
             _ => Box::new(NullSelect),
         },
         context_assemble: match form("context_assemble") {
-            "structured" => Box::new(StructuredAssemble {
-                max_inline_chars: param(c, "context_assemble", "max_inline_chars"),
-            }),
+            "structured" => Box::new(StructuredAssemble),
             _ => Box::new(NullAssemble),
         },
     };

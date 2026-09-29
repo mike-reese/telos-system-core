@@ -77,11 +77,7 @@ pub const SLOTS: &[SlotSpec] = &[
             standard(
                 "proxy",
                 "A recording proxy in front of the environment. Each exchange becomes a record whose source is the environment.",
-                &[Param {
-                    name: "max_body_chars",
-                    description: "The most characters of one request or reply body that are kept.",
-                    example: 20000,
-                }],
+                &[],
                 false,
             ),
         ],
@@ -95,11 +91,7 @@ pub const SLOTS: &[SlotSpec] = &[
             standard(
                 "envelope",
                 "Records get a principal and a channel; the agent's report is split into its summary, each observation, and each capability.",
-                &[Param {
-                    name: "max_evidence_chars",
-                    description: "The most characters read from one saved evidence file.",
-                    example: 20000,
-                }],
+                &[],
                 false,
             ),
         ],
@@ -113,18 +105,7 @@ pub const SLOTS: &[SlotSpec] = &[
             standard(
                 "model",
                 "One model call splits the records into observations, assertions, requests, constraints, capabilities, and artifacts.",
-                &[
-                    Param {
-                        name: "max_record_chars",
-                        description: "The most characters of one record the model reads.",
-                        example: 3000,
-                    },
-                    Param {
-                        name: "max_batch_chars",
-                        description: "The most characters of records in one call; the rest are listed.",
-                        example: 60000,
-                    },
-                ],
+                &[],
                 true,
             ),
         ],
@@ -152,11 +133,7 @@ pub const SLOTS: &[SlotSpec] = &[
             standard(
                 "model",
                 "One model call links each new part to the statements it bears on; requests are always included.",
-                &[Param {
-                    name: "max_statement_chars",
-                    description: "The most characters of one statement the model reads.",
-                    example: 400,
-                }],
+                &[],
                 true,
             ),
         ],
@@ -170,11 +147,7 @@ pub const SLOTS: &[SlotSpec] = &[
             standard(
                 "model",
                 "One model call proposes statements to add, supersede, dispute, or retire, each with its support.",
-                &[Param {
-                    name: "max_part_chars",
-                    description: "The most characters of one part the model reads.",
-                    example: 2000,
-                }],
+                &[],
                 true,
             ),
         ],
@@ -234,11 +207,7 @@ pub const SLOTS: &[SlotSpec] = &[
             standard(
                 "model",
                 "One model call picks statements and Knowledge records; requests, constraints, and capabilities always come along.",
-                &[Param {
-                    name: "max_label_chars",
-                    description: "The most characters of one item's line the model reads.",
-                    example: 300,
-                }],
+                &[],
                 true,
             ),
         ],
@@ -246,24 +215,13 @@ pub const SLOTS: &[SlotSpec] = &[
     SlotSpec {
         name: "context_select",
         kind: "learned",
-        description: "The items that govern the work, inside a budget.",
+        description: "The items that govern the work.",
         forms: &[
-            null("Every candidate, with no budget."),
+            null("Every candidate."),
             standard(
                 "model",
-                "One model call labels the candidates; code cuts them to the token budget and lists every cut.",
-                &[
-                    Param {
-                        name: "token_budget",
-                        description: "The most estimated tokens of items in one brief.",
-                        example: 6000,
-                    },
-                    Param {
-                        name: "max_item_chars",
-                        description: "The most characters of one candidate the model reads.",
-                        example: 2000,
-                    },
-                ],
+                "One model call labels each candidate governing or supporting; the labeled items go into the brief, and every item left out is listed.",
+                &[],
                 true,
             ),
         ],
@@ -276,12 +234,8 @@ pub const SLOTS: &[SlotSpec] = &[
             null("The goal and the environment's address, nothing else."),
             standard(
                 "structured",
-                "The work order, the known statements, records as files, what is not known, and the report format.",
-                &[Param {
-                    name: "max_inline_chars",
-                    description: "The most characters of a record shown inline in the brief.",
-                    example: 300,
-                }],
+                "The work order, the known statements, records inline and as files, what is not known, and the report format.",
+                &[],
                 false,
             ),
         ],

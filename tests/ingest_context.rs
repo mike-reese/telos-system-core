@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 use telos_system_core::composition::Deadline;
-use telos_system_core::steps::context::{StructuredAssemble, cut_to_budget};
+use telos_system_core::steps::context::{StructuredAssemble, select_labeled};
 use telos_system_core::steps::ingest::EnvelopeIngest;
 use telos_system_core::steps::{Assemble, Ids, Ingest};
 use telos_system_core::telemetry::StepContext;
@@ -19,7 +19,6 @@ fn context() -> StepContext {
 fn ingest() -> EnvelopeIngest {
     EnvelopeIngest {
         ids: Arc::new(Ids::default()),
-        max_evidence_chars: 1000,
     }
 }
 
@@ -72,6 +71,7 @@ fn the_envelope_splits_the_report_into_summary_observation_and_capability() {
             .all(|r| r.principal.as_deref() == Some(AGENT) && r.channel.as_deref() == Some(REPORT))
     );
     assert!(records[1].content.contains("<b>kestrel</b>"));
+    assert!(!records[1].content.contains("(first "));
     let capability: serde_json::Value = serde_json::from_str(&records[2].content).unwrap();
     assert_eq!(
         capability["path"],
@@ -119,23 +119,19 @@ fn the_prompt_is_the_owners() {
     );
 }
 
-fn candidate(id: &str, chars: usize) -> Candidate {
+fn candidate(id: &str) -> Candidate {
     Candidate {
         item_id: id.into(),
         kind: "statement".into(),
-        text: "x".repeat(chars),
+        text: format!("the text of {id}"),
         label: id.into(),
     }
 }
 
 #[test]
-fn the_budget_keeps_governing_items_first_and_lists_each_cut() {
-    let items = [
-        candidate("S-1", 400),
-        candidate("S-2", 400),
-        candidate("S-3", 400),
-    ];
-    let selection = cut_to_budget(&items, &["S-2".into()], &["S-1".into(), "S-3".into()], 200);
+fn the_labels_are_the_selection_governing_first_and_once() {
+    let items = [candidate("S-1"), candidate("S-2"), candidate("S-3")];
+    let selection = select_labeled(&items, &["S-2".into()], &["S-1".into(), "S-2".into()]);
     let kept: Vec<&str> = selection
         .items()
         .iter()
@@ -144,28 +140,22 @@ fn the_budget_keeps_governing_items_first_and_lists_each_cut() {
     assert_eq!(kept, ["S-2", "S-1"]);
     assert_eq!(
         selection.excluded,
-        [(
-            "S-3".to_string(),
-            "supporting, over the token budget".to_string()
-        )]
+        [("S-3".to_string(), "not selected".to_string())]
     );
 }
 
 #[test]
-fn an_unlabeled_candidate_is_listed_as_excluded() {
-    let items = [candidate("S-1", 40), candidate("S-2", 40)];
-    let selection = cut_to_budget(&items, &["S-1".into()], &[], 1000);
+fn an_unlabeled_candidate_is_listed_as_not_selected() {
+    let items = [candidate("S-1"), candidate("S-2")];
+    let selection = select_labeled(&items, &["S-1".into()], &[]);
     assert_eq!(
         selection.excluded,
-        [(
-            "S-2".to_string(),
-            "not labeled governing or supporting".to_string()
-        )]
+        [("S-2".to_string(), "not selected".to_string())]
     );
 }
 
 #[test]
-fn the_structured_brief_puts_records_in_files_and_asks_for_the_report() {
+fn the_structured_brief_puts_records_inline_and_in_files_and_asks_for_the_report() {
     let order = WorkOrder {
         work_order_id: "W-0002".into(),
         goal: "Post the word.".into(),
@@ -192,11 +182,9 @@ fn the_structured_brief_puts_records_in_files_and_asks_for_the_report() {
         governing: vec![statement, record],
         ..Selection::default()
     };
-    let brief = StructuredAssemble {
-        max_inline_chars: 40,
-    }
-    .run(&mut context(), &order, &selection, "http://127.0.0.1:8001")
-    .unwrap();
+    let brief = StructuredAssemble
+        .run(&mut context(), &order, &selection, "http://127.0.0.1:8001")
+        .unwrap();
     assert_eq!(
         brief.files,
         [(
@@ -210,6 +198,11 @@ fn the_structured_brief_puts_records_in_files_and_asks_for_the_report() {
             .contains("`/var/lib/system/briefs/W-0002/context/R-0004.txt`")
     );
     assert!(brief.text.contains("The word is x."));
+    assert!(
+        brief
+            .text
+            .contains("- [R-0004 · environment] GET / → 200 <b>kestrel</b> (full text:")
+    );
     assert!(brief.text.contains("Do not guess."));
     assert!(brief.text.contains("\"observations\""));
     assert_eq!(brief.items, ["S-0001", "R-0004"]);

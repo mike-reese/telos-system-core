@@ -227,7 +227,7 @@ impl Decide for ModelDecide {
             .join("\n");
         let statements = truth
             .iter()
-            .map(|s| s.line(None))
+            .map(Statement::line)
             .collect::<Vec<_>>()
             .join("\n");
         let prompt = decide_prompt(&state.task, &statements, &orders, cx.time_left()?);

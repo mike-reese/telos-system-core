@@ -16,7 +16,7 @@ use telos_system_core::values::{CAPTURE, ENVIRONMENT, Input};
 #[test]
 fn the_proxy_forwards_a_get_and_records_the_exchange() {
     let environment = Environment::start();
-    let proxy = CaptureProxy::start(&environment.url, 10000).unwrap();
+    let proxy = CaptureProxy::start(&environment.url).unwrap();
     proxy.label(Some("W-0001".into()));
     let page = ureq::get(&format!("{}/", proxy.url()))
         .call()
@@ -44,7 +44,7 @@ fn the_proxy_forwards_a_get_and_records_the_exchange() {
 #[test]
 fn the_proxy_records_the_body_of_a_post() {
     let environment = Environment::start();
-    let proxy = CaptureProxy::start(&environment.url, 10000).unwrap();
+    let proxy = CaptureProxy::start(&environment.url).unwrap();
     let reply = ureq::post(&format!("{}/answer", proxy.url()))
         .set("Content-Type", "application/json")
         .send_string(&json!({"word": "kestrel"}).to_string())
@@ -70,7 +70,7 @@ fn the_proxy_records_the_body_of_a_post() {
 #[test]
 fn a_captured_exchange_becomes_a_record_whose_source_is_the_environment() {
     let environment = Environment::start();
-    let proxy = CaptureProxy::start(&environment.url, 10000).unwrap();
+    let proxy = CaptureProxy::start(&environment.url).unwrap();
     proxy.label(Some("W-0001".into()));
     ureq::get(&format!("{}/", proxy.url())).call().unwrap();
     let exchange = proxy.drain().remove(0);
@@ -78,7 +78,6 @@ fn a_captured_exchange_becomes_a_record_whose_source_is_the_environment() {
     let mut cx = StepContext::new("key", 1, None, Arc::new(Deadline::new(60.0)));
     let ingest = EnvelopeIngest {
         ids: Arc::new(Ids::default()),
-        max_evidence_chars: 1000,
     };
     let records = ingest.run(&mut cx, &[Input::Exchange(exchange)]).unwrap();
     let sources: Vec<(Option<&str>, Option<&str>, Option<&str>)> = records

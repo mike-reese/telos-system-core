@@ -753,11 +753,6 @@
       "role": "count"
     },
     {
-      "name": "records_not_interpreted",
-      "description": "Records left out of interpretation by its budget.",
-      "role": "count"
-    },
-    {
       "name": "brief_items",
       "description": "Items in the latest brief.",
       "role": "count"

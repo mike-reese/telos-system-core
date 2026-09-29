@@ -444,7 +444,7 @@ fn round3(value: f64) -> f64 {
 /// | --- | --- | --- | --- |
 /// | capture | none: `read` holds only addresses | `exchanges` | none |
 /// | ingest | `inputs` | `record_ids` | none |
-/// | interpret | `record_ids` + `not_interpreted` (model) | `component_ids` | `not_interpreted` (model) |
+/// | interpret | `record_ids` | `component_ids` | none |
 /// | retain | `record_ids` + `component_ids` | `kept` | none |
 /// | truth_evidence | `component_ids` + `statement_ids` | `statement_ids` | none |
 /// | truth_judgment | `component_ids` + `statement_ids` | `operations` | none |
@@ -474,9 +474,9 @@ fn flow(step: &Value) -> (Option<u64>, Option<u64>, u64) {
             0,
         ),
         "interpret" => (
-            Some(len(&read["record_ids"]) + len(&read["not_interpreted"])),
+            Some(len(&read["record_ids"])),
             Some(len(&made["component_ids"])),
-            len(&read["not_interpreted"]),
+            0,
         ),
         "retain" => (
             Some(len(&read["record_ids"]) + len(&read["component_ids"])),

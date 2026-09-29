@@ -14,7 +14,7 @@ use crate::model::ModelClient;
 use crate::steps::{Ids, TruthCommit, TruthEvidence, TruthJudgment, statement_ids};
 use crate::store::Store;
 use crate::telemetry::StepContext;
-use crate::values::{Component, OPERATIONS, STATEMENT_KINDS, STATUSES, Statement, now, short};
+use crate::values::{Component, OPERATIONS, STATEMENT_KINDS, STATUSES, Statement, now};
 
 /// The statement kind a part becomes when no judgment is made.
 pub fn kind_of_part(kind: &str) -> &'static str {
@@ -26,18 +26,19 @@ pub fn kind_of_part(kind: &str) -> &'static str {
     }
 }
 
-pub fn render_part(component: &Component, width: Option<usize>) -> String {
-    let text = width.map_or(component.text.clone(), |w| short(&component.text, w));
+/// One part as a prompt line, whole.
+pub fn render_part(component: &Component) -> String {
     let until = component
         .valid_until
         .as_ref()
         .map(|u| format!(" · valid until {u}"))
         .unwrap_or_default();
     format!(
-        "[{} · {} · from {}{until}] {text}",
+        "[{} · {} · from {}{until}] {}",
         component.component_id,
         component.kind,
-        component.principal.as_deref().unwrap_or("unknown")
+        component.principal.as_deref().unwrap_or("unknown"),
+        component.text
     )
 }
 
@@ -80,7 +81,6 @@ impl TruthEvidence for NullEvidence {
 /// evidence. With no statement or no part, no call is made.
 pub struct ModelEvidence {
     pub client: Arc<ModelClient>,
-    pub max_statement_chars: usize,
 }
 
 impl TruthEvidence for ModelEvidence {
@@ -134,7 +134,7 @@ impl TruthEvidence for ModelEvidence {
                 "{statements}",
                 &others
                     .iter()
-                    .map(|s| s.line(Some(self.max_statement_chars)))
+                    .map(|s| s.line())
                     .collect::<Vec<_>>()
                     .join("\n"),
             )
@@ -142,7 +142,7 @@ impl TruthEvidence for ModelEvidence {
                 "{parts}",
                 &components
                     .iter()
-                    .map(|c| render_part(c, None))
+                    .map(render_part)
                     .collect::<Vec<_>>()
                     .join("\n"),
             );
@@ -286,7 +286,6 @@ impl TruthJudgment for NullJudgment {
 /// One model call proposes the delta. With no new part, no call is made.
 pub struct ModelJudgment {
     pub client: Arc<ModelClient>,
-    pub max_part_chars: usize,
 }
 
 impl TruthJudgment for ModelJudgment {
@@ -303,7 +302,7 @@ impl TruthJudgment for ModelJudgment {
         }
         let statements = evidence
             .iter()
-            .map(|s| s.line(None))
+            .map(Statement::line)
             .collect::<Vec<_>>()
             .join("\n");
         let prompt = JUDGMENT_PROMPT
@@ -320,7 +319,7 @@ impl TruthJudgment for ModelJudgment {
                 "{parts}",
                 &components
                     .iter()
-                    .map(|c| render_part(c, Some(self.max_part_chars)))
+                    .map(render_part)
                     .collect::<Vec<_>>()
                     .join("\n"),
             );

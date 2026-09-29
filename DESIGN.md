@@ -29,7 +29,7 @@ prompt │ work result │ captured exchanges
   → decide             done │ one work order │ blocked, with a confidence
   → confidence_gate    the decision is checked against the Truth and the threshold
   → context_retrieve   candidate items for the work order
-  → context_select     the items that govern the work, inside a budget
+  → context_select     the items that govern the work
   → context_assemble   the brief the agent reads
   → agent              the inner loop: the agent tool does the work order; its result goes back to ingest
 ```
@@ -54,9 +54,9 @@ Each step is one of two kinds.
 
 | Slot | Kind | `null_form` | Standard form |
 | --- | --- | --- | --- |
-| `capture` | M | The agent gets the environment's address. Nothing is captured. | `proxy`: a recording proxy in front of the environment. Each exchange becomes a record whose source is the environment. |
+| `capture` | M | The agent gets the environment's address. Nothing is captured. | `proxy`: a recording proxy in front of the environment. Each exchange, with its request and reply bodies whole, becomes a record whose source is the environment. |
 | `ingest` | M | Each input becomes one record, raw, with no source. | `envelope`: the prompt, the agent's summary and assertions, each reported observation, each capability, and each captured exchange become separate records with a principal and a channel. |
-| `interpret` | G | Each record becomes one part of kind `unknown`. | `model`: records become atomic parts: observation, assertion, request, constraint, capability, artifact. |
+| `interpret` | G | Each record becomes one part of kind `unknown`. | `model`: every record of the pass goes whole into one call and becomes atomic parts: observation, assertion, request, constraint, capability, artifact. |
 | `retain` | M | Nothing is kept in Knowledge; records and parts live for one pass. | `dolt`: records and parts are appended to Knowledge with lineage. One commit per pass. |
 | `truth_evidence` | G | Every current statement. | `model`: the statements each new part bears on. Requests are always included. |
 | `truth_judgment` | G | Each new part becomes one accepted statement, with no judgment. | `model`: add, supersede, dispute, or retire statements, each with its support. |
@@ -64,13 +64,18 @@ Each step is one of two kinds.
 | `decide` | G | The first work order is the prompt itself; after one work result, done. | `model`: route and one work order with its reason, done condition, action class, and confidence. |
 | `confidence_gate` | M | The decision passes as is. | `threshold`: "done" needs an accepted statement; an irreversible order below the threshold becomes an investigation. |
 | `context_retrieve` | G | Every current statement. | `model`: statements and Knowledge records that might govern the work. Requests, constraints, and capabilities are always included. |
-| `context_select` | G | Every candidate, no budget. | `model`: governing and supporting items, cut to the token budget. |
-| `context_assemble` | M | The goal only, and the environment's address. | `structured`: goal, done condition, constraints, Truth, records as files, capabilities, and the report format. |
+| `context_select` | G | Every candidate. | `model`: the items the model labels governing or supporting; every candidate it leaves out is listed as excluded. |
+| `context_assemble` | M | The goal only, and the environment's address. | `structured`: goal, done condition, constraints, Truth, records inline and as files, capabilities, and the report format. |
 
 The agent is a control, `agent_harness`: `none` (no agent runs; the brief is kept in the work
 order's brief directory), `codex-cli`, or `claude-code`. The model calls of the learned steps
 use the same tool and model. The agent works in the one workspace, the same for every work
 order; it gets the brief on stdin.
+
+One form has a param: `threshold`'s `max_refusals`, the refusals of "done" in a row before the
+loop stops as blocked. The confidence threshold is `limits.confidence_threshold`, and the time
+limit is `limits.time_limit_s`. Each model call reads its records, statements, parts, and
+candidates whole, and the brief holds each item whole.
 
 ## What is kept, and where
 
@@ -105,8 +110,8 @@ The data directory is the system's own. Whoever runs the process decides what to
 5. **No guessing through an irreversible action.** An order whose action class is
    `irreversible` and whose confidence is below the configured threshold becomes an
    investigation that must not take the action.
-6. **A budget never removes meaning silently.** Every item cut from a brief, and every record
-   not interpreted, is listed in the step's record.
+6. **Nothing leaves a brief silently.** Every candidate the selection does not put into the
+   brief is listed in the step's record as excluded.
 
 ## Telemetry
 
@@ -135,9 +140,9 @@ web, and other files. Classification happens when the report is made, under the 
 
 The same report treats each pass as one line of thirteen stations, the twelve steps and the
 agent, and shows one row per station in loop order: the form that ran, its seconds and tokens,
-what it read and what it made as one count each, what it discarded (records not interpreted,
-items cut from the brief, operations rejected or downgraded, decisions the gate changed, model
-replies that failed the check), and, where the records show it, how much of its output the next
+what it read and what it made as one count each, what it discarded (candidates the selection
+excluded, operations rejected or downgraded, decisions the gate changed, model replies that
+failed the check), and, where the records show it, how much of its output the next
 station took: the brief files the agent opened, the retrieved items selected, the statements
 the work order cites, the operations the commit applied. Below each pass it names the station
 with the most seconds, the one with the most tokens, and the one with the most scrap for what

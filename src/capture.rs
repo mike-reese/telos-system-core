@@ -2,8 +2,9 @@
 //!
 //! `null_form` gives the agent the environment's own address and captures nothing. `proxy` puts
 //! a recording proxy in front of the environment and gives the agent the proxy's address. Each
-//! request and its reply becomes one exchange, labeled with the work order in progress. The
-//! proxy's records come from the transport, so their source is the environment, not the agent.
+//! request and its reply becomes one exchange, with both bodies whole, labeled with the work
+//! order in progress. The proxy's records come from the transport, so their source is the
+//! environment, not the agent.
 
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -112,7 +113,6 @@ impl Capture for NoCapture {
 
 struct Shared {
     upstream: String,
-    max_body_chars: usize,
     pending: Mutex<Vec<Exchange>>,
     count: Mutex<usize>,
     work_order_id: Mutex<Option<String>>,
@@ -127,7 +127,7 @@ pub struct CaptureProxy {
 }
 
 impl CaptureProxy {
-    pub fn start(environment_url: &str, max_body_chars: usize) -> std::io::Result<Self> {
+    pub fn start(environment_url: &str) -> std::io::Result<Self> {
         let server = Arc::new(Server::http("127.0.0.1:0").map_err(std::io::Error::other)?);
         let port = server
             .server_addr()
@@ -136,7 +136,6 @@ impl CaptureProxy {
             .unwrap_or_default();
         let shared = Arc::new(Shared {
             upstream: environment_url.trim_end_matches('/').to_string(),
-            max_body_chars,
             pending: Mutex::new(vec![]),
             count: Mutex::new(0),
             work_order_id: Mutex::new(None),
@@ -201,10 +200,6 @@ fn text(data: &[u8], content_type: &str) -> String {
     } else {
         format!("<{} bytes of {content_type}>", data.len())
     }
-}
-
-fn cut(text: &str, limit: usize) -> String {
-    text.chars().take(limit).collect()
 }
 
 fn forward(shared: &Shared, local: &str, mut request: tiny_http::Request) {
@@ -282,11 +277,11 @@ fn forward(shared: &Shared, local: &str, mut request: tiny_http::Request) {
             path: path.clone(),
             status,
             content_type: content_type.clone(),
-            request_body: cut(&text(&body, &request_type), shared.max_body_chars),
+            request_body: text(&body, &request_type),
             response_headers: headers.clone(),
-            response_body: cut(&reply_text, shared.max_body_chars),
             response_chars: reply_text.chars().count(),
             response_sha256: sha256(&reply_text),
+            response_body: reply_text,
             duration_ms: (started.elapsed().as_secs_f64() * 1_000_000.0).round() / 1000.0,
             time: now(),
         };

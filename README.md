@@ -30,18 +30,21 @@ reads the prompt and nothing else, works once, and the loop ends.
 
 | Slot | `null_form` | Standard form and params |
 | --- | --- | --- |
-| `capture` | The agent gets the environment's own address; nothing is recorded. | `proxy`: a recording proxy in front of the environment. `max_body_chars`. |
-| `ingest` | Each input is one raw record with no source. | `envelope`: records with a principal and a channel; the agent's report split into parts. `max_evidence_chars`. |
-| `interpret` | Each record is one part of kind `unknown`. | `model`: one model call splits records into typed parts. `max_record_chars`, `max_batch_chars`. |
+| `capture` | The agent gets the environment's own address; nothing is recorded. | `proxy`: a recording proxy in front of the environment; each exchange is kept whole. |
+| `ingest` | Each input is one raw record with no source. | `envelope`: records with a principal and a channel; the agent's report split into parts; evidence files read whole. |
+| `interpret` | Each record is one part of kind `unknown`. | `model`: one model call splits every record of the pass into typed parts. |
 | `retain` | Nothing is kept in Knowledge. | `dolt`: records and parts appended to Knowledge, one commit per pass. |
-| `truth_evidence` | Every current statement. | `model`: the statements each new part bears on. `max_statement_chars`. |
-| `truth_judgment` | Each new part becomes an accepted statement. | `model`: add, supersede, dispute, or retire, with support. `max_part_chars`. |
+| `truth_evidence` | Every current statement. | `model`: the statements each new part bears on. |
+| `truth_judgment` | Each new part becomes an accepted statement. | `model`: add, supersede, dispute, or retire, with support. |
 | `truth_commit` | Every operation whose target exists is applied. | `validated`: support, version, and authority rules. |
 | `decide` | The prompt is the first work order; after one result, done. | `model`: route, work order, action class, confidence. |
 | `confidence_gate` | The decision passes as is. | `threshold`: done needs an accepted statement; irreversible work below the threshold is held. `max_refusals`. |
-| `context_retrieve` | Every current statement. | `model`: statements and Knowledge records that might govern the work. `max_label_chars`. |
-| `context_select` | Every candidate, no budget. | `model`: governing and supporting items, cut to a budget. `token_budget`, `max_item_chars`. |
-| `context_assemble` | The goal and the environment's address. | `structured`: the work order, the Truth, records as files, the report format. `max_inline_chars`. |
+| `context_retrieve` | Every current statement. | `model`: statements and Knowledge records that might govern the work. |
+| `context_select` | Every candidate. | `model`: the items the model labels governing or supporting; the rest are listed as excluded. |
+| `context_assemble` | The goal and the environment's address. | `structured`: the work order, the Truth, records inline and as files, the report format. |
+
+Only `confidence_gate`'s `threshold` has a param; every other standard form takes `params: {}`.
+Every model call and every brief holds its inputs whole.
 
 The controls: `agent_harness` is `none` (no agent runs; the brief is kept in the work order's
 brief directory), `codex-cli`, or `claude-code`. `model_id` names a model that tool reaches:
@@ -54,8 +57,7 @@ The measurements: tokens in total and by kind, tokens of the outer loop, of the 
 each model step, seconds of each step and of the agent, seconds since the submission
 (`elapsed_s`), the size of the latest brief, and the
 counts of passes, work orders, Knowledge records, Truth statements, captured exchanges, agent
-actions, rejected and downgraded operations, gate interventions, and records left out of
-interpretation.
+actions, rejected and downgraded operations, and gate interventions.
 
 ## The startup script
 

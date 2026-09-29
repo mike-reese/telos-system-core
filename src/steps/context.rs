@@ -1,9 +1,10 @@
 //! The three context steps: retrieve, select, and assemble the brief the agent reads.
 //!
 //! Retrieve finds the items that might govern the work order: current statements, and records of
-//! Knowledge. Select keeps the items that govern it, inside a token budget, and lists every item
-//! it cuts. Assemble writes the brief. Its `null_form` gives only the goal and the environment's
-//! address: with the other steps at `null_form` too, the agent reads the prompt and nothing else.
+//! Knowledge. Select keeps the items the model labels governing or supporting, and lists every
+//! item it leaves out. Assemble writes the brief. Its `null_form` gives only the goal and the
+//! environment's address: with the other steps at `null_form` too, the agent reads the prompt
+//! and nothing else.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use crate::model::ModelClient;
 use crate::steps::{Assemble, Retrieve, Select, statement_ids};
 use crate::store::Store;
 use crate::telemetry::StepContext;
-use crate::values::{Brief, Candidate, Record, Selection, Statement, WorkOrder, short};
+use crate::values::{Brief, Candidate, Record, Selection, Statement, WorkOrder};
 
 /// Statements of these kinds always go to retrieval's output.
 const MANDATORY_KINDS: &[&str] = &["request", "constraint", "capability"];
@@ -24,8 +25,8 @@ pub fn statement_candidate(statement: &Statement) -> Candidate {
     Candidate {
         item_id: statement.statement_id.clone(),
         kind: "statement".into(),
-        text: statement.line(None),
-        label: statement.line(None),
+        text: statement.line(),
+        label: statement.line(),
     }
 }
 
@@ -118,7 +119,6 @@ costs the work. Reply with one JSON object: {\"item_ids\": [\"...\"]}
 pub struct ModelRetrieve {
     pub client: Arc<ModelClient>,
     pub store: Arc<Store>,
-    pub max_label_chars: usize,
 }
 
 impl Retrieve for ModelRetrieve {
@@ -151,7 +151,7 @@ impl Retrieve for ModelRetrieve {
             .collect();
         let lines = offered
             .iter()
-            .map(|c| short(&c.label, self.max_label_chars))
+            .map(|c| c.label.as_str())
             .collect::<Vec<_>>()
             .join("\n");
         let prompt = RETRIEVE_PROMPT
@@ -181,7 +181,7 @@ impl Retrieve for ModelRetrieve {
 
 // Select.
 
-/// Every candidate, no budget. No model call.
+/// Every candidate. No model call.
 pub struct NullSelect;
 
 impl Select for NullSelect {
@@ -215,66 +215,46 @@ Reply with one JSON object:
 {\"governing\": [\"...\"], \"supporting\": [\"...\"], \"missing\": [\"...\"]}
 ";
 
-/// Governing items first, then supporting ones, while they fit the budget. Every item that does
-/// not go into the brief is listed with its reason.
-pub fn cut_to_budget(
+/// The labels are the selection: the governing items, then the supporting ones. An item labeled
+/// both is governing, once. Every candidate the model did not label is listed as excluded, with
+/// the reason `not selected`.
+pub fn select_labeled(
     candidates: &[Candidate],
     governing: &[String],
     supporting: &[String],
-    token_budget: usize,
 ) -> Selection {
     let by_id: HashMap<&str, &Candidate> =
         candidates.iter().map(|c| (c.item_id.as_str(), c)).collect();
     let mut selection = Selection::default();
-    let mut used = 0;
     let mut placed: HashSet<String> = HashSet::new();
-    let supporting_only: Vec<String> = supporting
-        .iter()
-        .filter(|id| !governing.contains(id))
-        .cloned()
-        .collect();
-    for (label, ids) in [
-        ("governing", governing.to_vec()),
-        ("supporting", supporting_only),
-    ] {
-        for id in ids {
-            if !placed.insert(id.clone()) {
-                continue;
-            }
-            let Some(item) = by_id.get(id.as_str()) else {
-                continue;
-            };
-            if used + item.tokens() > token_budget {
-                selection
-                    .excluded
-                    .push((id, format!("{label}, over the token budget")));
-                continue;
-            }
-            used += item.tokens();
-            if label == "governing" {
-                selection.governing.push((*item).clone());
-            } else {
-                selection.supporting.push((*item).clone());
-            }
+    for id in governing {
+        if let Some(item) = by_id.get(id.as_str())
+            && placed.insert(id.clone())
+        {
+            selection.governing.push((*item).clone());
+        }
+    }
+    for id in supporting {
+        if let Some(item) = by_id.get(id.as_str())
+            && placed.insert(id.clone())
+        {
+            selection.supporting.push((*item).clone());
         }
     }
     for candidate in candidates {
         if !placed.contains(&candidate.item_id) {
-            selection.excluded.push((
-                candidate.item_id.clone(),
-                "not labeled governing or supporting".into(),
-            ));
+            selection
+                .excluded
+                .push((candidate.item_id.clone(), "not selected".into()));
         }
     }
     selection
 }
 
-/// One model call labels the candidates; code cuts them to the token budget, governing items
-/// first. Every cut item is listed with its reason.
+/// One model call labels the candidates, each shown whole; the labeled items are the selection,
+/// governing items first. Every item the model left out is listed.
 pub struct ModelSelect {
     pub client: Arc<ModelClient>,
-    pub token_budget: usize,
-    pub max_item_chars: usize,
 }
 
 impl Select for ModelSelect {
@@ -296,7 +276,7 @@ impl Select for ModelSelect {
             .collect();
         let blocks = candidates
             .iter()
-            .map(|c| format!("[{}] {}", c.item_id, short(&c.text, self.max_item_chars)))
+            .map(|c| format!("[{}] {}", c.item_id, c.text))
             .collect::<Vec<_>>()
             .join("\n\n");
         let prompt = SELECT_PROMPT
@@ -326,7 +306,7 @@ impl Select for ModelSelect {
             &|| deadline.check(),
             &mut cx.calls,
         )?;
-        let mut selection = cut_to_budget(&candidates, &governing, &supporting, self.token_budget);
+        let mut selection = select_labeled(&candidates, &governing, &supporting);
         selection.missing = missing;
         cx.produced = json!({
             "governing": item_ids(&selection.governing),
@@ -381,10 +361,9 @@ conclusions and anything you did not observe. \"capabilities\" lists any script 
 that later work can run again. \"done\" says whether you believe the done condition is met.
 ";
 
-/// The brief: the work order, the Truth items inline, records as files, and the report.
-pub struct StructuredAssemble {
-    pub max_inline_chars: usize,
-}
+/// The brief: the work order, the Truth items inline, records inline and as files, and the
+/// report.
+pub struct StructuredAssemble;
 
 impl Assemble for StructuredAssemble {
     fn run(
@@ -417,9 +396,9 @@ impl Assemble for StructuredAssemble {
             for c in records {
                 let path = format!("context/{}.txt", c.item_id);
                 let full = std::path::Path::new(&order.brief_dir).join(&path);
-                let excerpt = short(&c.text.replace('\n', " "), self.max_inline_chars);
+                let inline = c.text.replace('\n', " ");
                 lines.push(format!(
-                    "- {} {excerpt} (full text: `{}`)",
+                    "- {} {inline} (full text: `{}`)",
                     c.label,
                     full.display()
                 ));

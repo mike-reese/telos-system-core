@@ -57,17 +57,6 @@ pub fn estimate_tokens(text: &str) -> usize {
     text.chars().count().div_ceil(4)
 }
 
-/// Text cut to `width` characters, with a mark when it was cut.
-pub fn short(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
-        text.to_string()
-    } else {
-        let mut cut: String = text.chars().take(width).collect();
-        cut.push('…');
-        cut
-    }
-}
-
 /// One piece of new information, before ingest.
 #[derive(Debug, Clone)]
 pub enum Input {
@@ -154,17 +143,16 @@ pub struct Statement {
 }
 
 impl Statement {
-    /// One line for a prompt or a brief.
-    pub fn line(&self, width: Option<usize>) -> String {
-        let text = width.map_or(self.text.clone(), |w| short(&self.text, w));
+    /// One line for a prompt or a brief, with the whole text.
+    pub fn line(&self) -> String {
         let until = self
             .valid_until
             .as_ref()
             .map(|u| format!(" · valid until {u}"))
             .unwrap_or_default();
         format!(
-            "[{} v{} · {} · {}{until}] {text}",
-            self.statement_id, self.version, self.kind, self.status
+            "[{} v{} · {} · {}{until}] {}",
+            self.statement_id, self.version, self.kind, self.status, self.text
         )
     }
 }

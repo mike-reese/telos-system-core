@@ -2,8 +2,8 @@
 //!
 //! `null_form` makes one part of kind `unknown` from each record, with the record's text. `model`
 //! asks the model to split the records into atomic parts of a known kind, and checks the reply:
-//! each part names a record of this batch and a known kind. The principal of each part is copied
-//! from its record by code. A record that does not fit the budget is listed, not interpreted.
+//! each part names a record of this pass and a known kind. The principal of each part is copied
+//! from its record by code. Every record of the pass goes whole into the one call.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use crate::errors::{ReplyInvalid, Result, invalid};
 use crate::model::ModelClient;
 use crate::steps::{Ids, Interpret};
 use crate::telemetry::StepContext;
-use crate::values::{COMPONENT_KINDS, Component, Record, short};
+use crate::values::{COMPONENT_KINDS, Component, Record};
 
 const PROMPT: &str = "Interpret new information for a system that keeps an account of what is known.
 
@@ -39,14 +39,14 @@ Records:
 Reply with one JSON object: {\"components\": [{\"record_id\": \"...\", \"kind\": \"...\", \"text\": \"...\", \"valid_until\": null}]}
 ";
 
-pub fn render_record(record: &Record, limit: usize) -> String {
+pub fn render_record(record: &Record) -> String {
     format!(
         "[{} · {} · {} · {}]\n{}",
         record.record_id,
         record.principal.as_deref().unwrap_or("unknown"),
         record.channel.as_deref().unwrap_or("unknown"),
         record.label,
-        short(&record.content, limit)
+        record.content
     )
 }
 
@@ -74,12 +74,10 @@ impl Interpret for NullInterpret {
     }
 }
 
-/// One model call splits the batch into typed parts.
+/// One model call splits the records of the pass into typed parts.
 pub struct ModelInterpret {
     pub ids: Arc<Ids>,
     pub client: Arc<ModelClient>,
-    pub max_record_chars: usize,
-    pub max_batch_chars: usize,
 }
 
 /// A part of a reply, checked.
@@ -90,7 +88,7 @@ pub struct Part {
     pub valid_until: Option<String>,
 }
 
-/// The parts of a reply, each naming a record of the batch and a known kind.
+/// The parts of a reply, each naming a record of the pass and a known kind.
 pub fn check_components(
     reply: &Value,
     record_ids: &HashSet<String>,
@@ -105,7 +103,7 @@ pub fn check_components(
             .and_then(Value::as_str)
             .unwrap_or_default();
         if !record_ids.contains(record_id) {
-            return invalid(format!("component {n} names no record of this batch"));
+            return invalid(format!("component {n} names no record of this pass"));
         }
         let kind = part.get("kind").and_then(Value::as_str).unwrap_or_default();
         if !COMPONENT_KINDS.contains(&kind) || kind == "unknown" {
@@ -136,40 +134,22 @@ pub fn check_components(
 
 impl Interpret for ModelInterpret {
     fn run(&self, cx: &mut StepContext, records: &[Record]) -> Result<Vec<Component>> {
-        let mut shown: Vec<&Record> = vec![];
-        let mut blocks = vec![];
-        let mut used = 0;
-        for record in records {
-            let block = render_record(record, self.max_record_chars);
-            let size = block.chars().count();
-            if !shown.is_empty() && used + size > self.max_batch_chars {
-                continue;
-            }
-            used += size;
-            shown.push(record);
-            blocks.push(block);
-        }
-        let shown_ids: HashSet<String> = shown.iter().map(|r| r.record_id.clone()).collect();
-        let left_out: Vec<&String> = records
-            .iter()
-            .map(|r| &r.record_id)
-            .filter(|id| !shown_ids.contains(*id))
-            .collect();
-        cx.read = json!({"record_ids": shown.iter().map(|r| &r.record_id).collect::<Vec<_>>(),
-                         "chars": used, "not_interpreted": left_out});
-        if shown.is_empty() {
+        cx.read = json!({"record_ids": records.iter().map(|r| &r.record_id).collect::<Vec<_>>()});
+        if records.is_empty() {
             cx.produced = json!({"component_ids": []});
             return Ok(vec![]);
         }
-        let principals: HashMap<&str, Option<String>> = shown
+        let record_ids: HashSet<String> = records.iter().map(|r| r.record_id.clone()).collect();
+        let principals: HashMap<&str, Option<String>> = records
             .iter()
             .map(|r| (r.record_id.as_str(), r.principal.clone()))
             .collect();
+        let blocks: Vec<String> = records.iter().map(render_record).collect();
         let prompt = PROMPT.replace("{records}", &blocks.join("\n\n"));
         let deadline = cx.deadline.clone();
         let parts = self.client.ask_checked(
             &prompt,
-            |reply| check_components(reply, &shown_ids),
+            |reply| check_components(reply, &record_ids),
             &|| deadline.check(),
             &mut cx.calls,
         )?;

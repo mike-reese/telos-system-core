@@ -64,7 +64,6 @@ pub enum Measure {
     OperationsRejected,
     OperationsDowngraded,
     GateInterventions,
-    RecordsNotInterpreted,
     BriefItems,
 }
 
@@ -175,12 +174,6 @@ const FIXED: &[(Measure, &str, &str, &str)] = &[
         GateInterventions,
         "gate_interventions",
         "Decisions the confidence gate changed.",
-        "count",
-    ),
-    (
-        RecordsNotInterpreted,
-        "records_not_interpreted",
-        "Records left out of interpretation by its budget.",
         "count",
     ),
     (

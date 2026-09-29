@@ -145,10 +145,6 @@ fn one_pass(
     inputs.extend(exchanges.into_iter().map(Input::Exchange));
     let records = run.step("ingest", |cx| forms.ingest.run(cx, &inputs))?;
     let components = run.step("interpret", |cx| forms.interpret.run(cx, &records))?;
-    let left_out = run.last_read["not_interpreted"]
-        .as_array()
-        .map_or(0, Vec::len);
-    count(system, Measure::RecordsNotInterpreted, left_out as u64);
     run.step("retain", |cx| forms.retain.run(cx, &records, &components))?;
     recorder.measure(
         Measure::KnowledgeRecords,

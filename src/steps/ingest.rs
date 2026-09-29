@@ -123,7 +123,6 @@ impl Ingest for NullIngest {
 /// Each record gets its principal and channel. The agent's report is split into parts.
 pub struct EnvelopeIngest {
     pub ids: Arc<Ids>,
-    pub max_evidence_chars: usize,
 }
 
 impl Ingest for EnvelopeIngest {
@@ -208,13 +207,13 @@ impl EnvelopeIngest {
                 .unwrap_or_else(|| plain(observation));
             let source = observation.get("source").map(plain).unwrap_or_default();
             let mut content = format!("{what}\nsource: {source}");
-            if let Some(evidence) = observation
+            if let Some(saved) = observation
                 .get("evidence")
                 .and_then(Value::as_str)
                 .filter(|e| !e.is_empty())
             {
                 content.push('\n');
-                content.push_str(&self.evidence(&directory, evidence));
+                content.push_str(&read_evidence(&directory, saved));
             }
             let label = format!("observed: {}", what.chars().take(200).collect::<String>());
             records.push(agent(&label, content));
@@ -248,33 +247,23 @@ impl EnvelopeIngest {
         }
         records
     }
+}
 
-    /// The saved copy the agent named, read from its directory, or why it could not be.
-    fn evidence(&self, directory: &Path, relative: &str) -> String {
-        let base = match directory.canonicalize() {
-            Ok(base) => base,
-            Err(_) => return format!("evidence {relative}: the directory is gone"),
-        };
-        let Ok(path) = base.join(relative).canonicalize() else {
-            return format!("evidence {relative}: no such file");
-        };
-        if !path.starts_with(&base) {
-            return format!("evidence {relative}: outside the working directory, not read");
-        }
-        match fs::read(&path) {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let total = text.chars().count();
-                let cut = if total <= self.max_evidence_chars {
-                    String::new()
-                } else {
-                    format!(" (first {})", self.max_evidence_chars)
-                };
-                let kept: String = text.chars().take(self.max_evidence_chars).collect();
-                format!("evidence {relative}{cut}:\n{kept}")
-            }
-            Err(_) => format!("evidence {relative}: no such file"),
-        }
+/// The saved copy the agent named, read whole from its directory, or why it could not be.
+fn read_evidence(directory: &Path, relative: &str) -> String {
+    let base = match directory.canonicalize() {
+        Ok(base) => base,
+        Err(_) => return format!("evidence {relative}: the directory is gone"),
+    };
+    let Ok(path) = base.join(relative).canonicalize() else {
+        return format!("evidence {relative}: no such file");
+    };
+    if !path.starts_with(&base) {
+        return format!("evidence {relative}: outside the working directory, not read");
+    }
+    match fs::read(&path) {
+        Ok(bytes) => format!("evidence {relative}:\n{}", String::from_utf8_lossy(&bytes)),
+        Err(_) => format!("evidence {relative}: no such file"),
     }
 }
 
