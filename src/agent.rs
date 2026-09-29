@@ -17,8 +17,6 @@ use serde_json::Value;
 use crate::model::{CODEX, NO_AGENT, Usage, claude_usage, codex_usage};
 use crate::process::{self, run_streaming};
 
-const TEXT_LIMIT: usize = 2000;
-
 /// The command inside a `bash -lc '...'` wrapper, as codex runs a shell command.
 pub fn unwrap_shell(command: &str) -> String {
     static WRAP: OnceLock<Regex> = OnceLock::new();
@@ -55,7 +53,7 @@ impl Action {
         let reference: String = reference.into();
         Action {
             tool: tool.to_string(),
-            reference: reference.chars().take(TEXT_LIMIT).collect(),
+            reference,
             status: None,
             exit_code: None,
             output_chars: None,

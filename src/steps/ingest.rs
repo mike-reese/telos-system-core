@@ -215,7 +215,7 @@ impl EnvelopeIngest {
                 content.push('\n');
                 content.push_str(&read_evidence(&directory, saved));
             }
-            let label = format!("observed: {}", what.chars().take(200).collect::<String>());
+            let label = format!("observed: {what}");
             records.push(agent(&label, content));
         }
         for capability in report

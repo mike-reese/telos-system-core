@@ -160,7 +160,7 @@ pub fn reads_of_command(
         if SCRIPT_COMMANDS.contains(&name.as_str()) {
             found.push(Read {
                 kind: "path",
-                reference: tokens.join(" ").chars().take(200).collect(),
+                reference: tokens.join(" "),
                 class: "script",
             });
             continue;
@@ -227,7 +227,7 @@ pub fn reads_of_action(
         }],
         _ => vec![Read {
             kind: "path",
-            reference: reference.chars().take(200).collect(),
+            reference: reference.to_string(),
             class: "other",
         }],
     }
@@ -729,14 +729,7 @@ fn brief_value(value: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        other => {
-            let t = text(other);
-            if t.chars().count() <= 40 {
-                t
-            } else {
-                format!("{}…", t.chars().take(40).collect::<String>())
-            }
-        }
+        other => text(other),
     }
 }
 
@@ -902,7 +895,7 @@ pub fn report(summary: &Value, show_reads: bool) -> String {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let listed: Vec<String> = items.iter().take(12).map(text).collect();
+        let listed: Vec<String> = items.iter().map(text).collect();
         let joined = |key: &str| {
             let list: Vec<String> = order[key]
                 .as_array()
@@ -962,7 +955,7 @@ pub fn report(summary: &Value, show_reads: bool) -> String {
             "  environment requests through the proxy: {}",
             text(&order["environment_requests"])
         ));
-        for (request, count) in order["requests"].as_object().into_iter().flatten().take(15) {
+        for (request, count) in order["requests"].as_object().into_iter().flatten() {
             out.push(format!("    {:>4} × {request}", text(count)));
         }
         if show_reads {

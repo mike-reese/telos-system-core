@@ -72,11 +72,7 @@ fn id_list(
         .iter()
         .map(|i| i.as_str().unwrap_or_default().to_string())
         .collect();
-    let unknown: Vec<&String> = ids
-        .iter()
-        .filter(|id| !offered.contains_key(*id))
-        .take(10)
-        .collect();
+    let unknown: Vec<&String> = ids.iter().filter(|id| !offered.contains_key(*id)).collect();
     if !unknown.is_empty() {
         return invalid(format!("unknown item ids: {unknown:?}"));
     }

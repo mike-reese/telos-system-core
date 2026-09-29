@@ -180,7 +180,7 @@ impl Capture for CaptureProxy {
         context.read = json!({"url": self.url, "upstream": self.shared.upstream});
         context.produced = json!({
             "exchanges": exchanges.len(),
-            "requests": exchanges.iter().take(50)
+            "requests": exchanges.iter()
                 .map(|e| format!("{} {} → {}", e.method, e.path, e.status)).collect::<Vec<_>>(),
         });
         Ok(exchanges)

@@ -28,7 +28,7 @@ const SCHEMA: &[&str] = &[
     "CREATE TABLE information (
         record_id VARCHAR(32) PRIMARY KEY, seq INT NOT NULL, prompt_id VARCHAR(255) NOT NULL,
         pass INT NOT NULL, work_order_id VARCHAR(32) NULL, principal VARCHAR(32) NULL,
-        channel VARCHAR(32) NULL, label VARCHAR(1024) NOT NULL, content LONGTEXT NOT NULL,
+        channel VARCHAR(32) NULL, label LONGTEXT NOT NULL, content LONGTEXT NOT NULL,
         content_sha256 CHAR(64) NOT NULL, received_at VARCHAR(40) NOT NULL)",
     "CREATE TABLE components (
         component_id VARCHAR(32) PRIMARY KEY, record_id VARCHAR(32) NOT NULL, pass INT NOT NULL,
@@ -197,7 +197,6 @@ impl Store {
     pub fn add_records(&self, records: &[Record], prompt_id: &str, pass: i64) -> Result<()> {
         let start = self.knowledge_size()?;
         for (offset, r) in records.iter().enumerate() {
-            let label: String = r.label.chars().take(1024).collect();
             self.execute(
                 "INSERT INTO information VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 Params::Positional(vec![
@@ -208,7 +207,7 @@ impl Store {
                     r.work_order_id.clone().into(),
                     r.principal.clone().into(),
                     r.channel.clone().into(),
-                    label.into(),
+                    r.label.clone().into(),
                     r.content.clone().into(),
                     sha256(&r.content).into(),
                     r.received_at.clone().into(),
@@ -434,7 +433,7 @@ fn free_port() -> std::io::Result<u16> {
 }
 
 fn head(sql: &str) -> String {
-    sql.chars().take(200).collect()
+    sql.to_string()
 }
 
 /// A text column. A JSON or text column may come back as bytes.
