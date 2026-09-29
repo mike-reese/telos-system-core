@@ -490,7 +490,8 @@
           "final_message": {
             "type": "string"
           },
-          "stderr_tail": {
+          "stderr": {
+            "description": "Everything the tool wrote to stderr.",
             "type": "string"
           },
           "session_file": {
@@ -512,7 +513,7 @@
           "duration_ms",
           "usage",
           "final_message",
-          "stderr_tail"
+          "stderr"
         ]
       },
       "PromptEnded": {

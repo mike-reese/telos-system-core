@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use common::{BINARY, Running, configuration, null_configuration};
 use serde_json::{Value, json};
-use telos_system_core::agent::{claude_actions, codex_actions, find_rollout, rollout_usage};
+use telos_system_core::agent::{claude_actions, codex_actions};
 use telos_system_core::inspect::reads_of_command;
+use telos_system_core::model::{find_rollout, rollout_usage};
 use telos_system_core::process::command;
 use telos_system_core::telemetry::STEPS;
 

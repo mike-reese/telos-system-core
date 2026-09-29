@@ -339,7 +339,8 @@ pub struct AgentEnded {
     pub duration_ms: f64,
     pub usage: Value,
     pub final_message: String,
-    pub stderr_tail: String,
+    /// Everything the tool wrote to stderr.
+    pub stderr: String,
     /// The copy of the tool's own session file beside the brief, when the tool kept one.
     pub session_file: Option<String>,
 }

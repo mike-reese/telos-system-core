@@ -349,7 +349,7 @@ fn work(
         duration_ms: (seconds * 1_000_000.0).round() / 1000.0,
         usage: result.usage.to_json(),
         final_message: result.final_message.clone(),
-        stderr_tail: result.stderr_tail.clone(),
+        stderr: result.stderr.clone(),
         session_file: result.session_file.clone(),
     }));
     if let Some(last) = state.orders.last_mut() {
@@ -359,7 +359,7 @@ fn work(
         "tool_error" => {
             return Err(LoopEnd::failed(
                 "agent_error",
-                format!("exit {:?}: {}", result.exit_code, result.stderr_tail),
+                format!("exit {:?}: {}", result.exit_code, result.stderr),
             ));
         }
         "time_limit" => {

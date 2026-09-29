@@ -11,12 +11,12 @@ use std::thread;
 use std::time::Duration;
 
 const GRACE: Duration = Duration::from_secs(5);
-const STDERR_TAIL: usize = 500;
 
 /// How a child ended.
 pub struct Finished {
     pub code: Option<i32>,
-    pub stderr_tail: String,
+    /// Everything the child wrote to stderr.
+    pub stderr: String,
     pub timed_out: bool,
 }
 
@@ -84,15 +84,10 @@ pub fn run_streaming(
     let _ = done.send(());
     let timed_out = watchdog.join().unwrap_or(false);
     let _ = writer.join();
-    let all = errors.join().unwrap_or_default();
-    let tail: String = {
-        let trimmed = all.trim();
-        let skip = trimmed.chars().count().saturating_sub(STDERR_TAIL);
-        trimmed.chars().skip(skip).collect()
-    };
+    let stderr = errors.join().unwrap_or_default().trim().to_string();
     Ok(Finished {
         code: status.code(),
-        stderr_tail: tail,
+        stderr,
         timed_out,
     })
 }

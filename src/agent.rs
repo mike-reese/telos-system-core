@@ -7,7 +7,7 @@
 //! run the time limit ended still reports what it spent.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -16,7 +16,10 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::model::{CODEX, NO_AGENT, Usage, claude_usage, codex_usage};
+use crate::model::{
+    CODEX, NO_AGENT, Usage, claude_usage, codex_rollout, codex_thread_id, codex_usage,
+    rollout_usage,
+};
 use crate::process::{self, run_streaming};
 
 /// The command inside a `bash -lc '...'` wrapper, as codex runs a shell command.
@@ -73,61 +76,14 @@ pub struct AgentRun {
     pub exit_code: Option<i32>,
     /// `ended`, `time_limit`, `tool_error`, or `no_agent`.
     pub stop_reason: String,
-    pub stderr_tail: String,
+    /// Everything the tool wrote to stderr.
+    pub stderr: String,
     /// The copy of the tool's own session file beside the brief, when the tool kept one.
     pub session_file: Option<String>,
 }
 
 /// The name of the session file's copy in the work order's own directory.
 pub const SESSION_FILE: &str = "session.jsonl";
-
-/// Where codex keeps its session files: `$CODEX_HOME/sessions`, or `~/.codex/sessions`.
-fn codex_sessions_dir() -> PathBuf {
-    let home = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".codex")
-        });
-    home.join("sessions")
-}
-
-/// The session file of one codex thread under `dir`: `rollout-<time>-<thread id>.jsonl`, in a
-/// directory by date.
-pub fn find_rollout(dir: &Path, thread_id: &str) -> Option<PathBuf> {
-    let suffix = format!("-{thread_id}.jsonl");
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(next) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&next) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(&suffix))
-            {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-/// The token counts of a codex session file: the running total of its last `token_count` event.
-/// The file grows as the session runs, so a session the time limit ended has one too.
-pub fn rollout_usage(text: &str) -> Option<Usage> {
-    text.lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|row| row["type"] == "event_msg" && row["payload"]["type"] == "token_count")
-        .find_map(|row| {
-            let total = &row["payload"]["info"]["total_token_usage"];
-            total.is_object().then(|| codex_usage(total))
-        })
-}
 
 fn text_of(value: &Value) -> String {
     match value {
@@ -305,11 +261,7 @@ impl Agent {
                     return;
                 };
                 let actions = if self.name == CODEX {
-                    if event["type"] == "thread.started"
-                        && let Some(id) = event["thread_id"].as_str()
-                    {
-                        thread_id = Some(id.to_string());
-                    }
+                    thread_id = thread_id.take().or_else(|| codex_thread_id(&event));
                     if event["type"] == "turn.completed" {
                         run.usage.add(&codex_usage(&event["usage"]));
                     }
@@ -330,7 +282,7 @@ impl Agent {
         match finished {
             Ok(finished) => {
                 run.exit_code = finished.code;
-                run.stderr_tail = finished.stderr_tail;
+                run.stderr = finished.stderr;
                 if finished.timed_out {
                     run.stop_reason = "time_limit".into();
                 } else if finished.code != Some(0) {
@@ -339,7 +291,7 @@ impl Agent {
             }
             Err(error) => {
                 run.stop_reason = "tool_error".into();
-                run.stderr_tail = error.to_string();
+                run.stderr = error.to_string();
             }
         }
         if self.name == CODEX {
@@ -348,7 +300,7 @@ impl Agent {
                 let _ = fs::remove_file(&last_message);
             }
             if let Some(id) = &thread_id
-                && let Some(rollout) = find_rollout(&codex_sessions_dir(), id)
+                && let Some(rollout) = codex_rollout(id)
             {
                 let kept = scratch.join(SESSION_FILE);
                 if fs::copy(&rollout, &kept).is_ok() {
