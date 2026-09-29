@@ -76,7 +76,9 @@ telos-system-core serve --config /etc/system/config.json --workspace-dir /worksp
 The process reads no variable, and nothing it starts inherits one of the script's. `catalog` as the container's command prints the catalog. The
 image holds the binary, Dolt, codex-cli, claude-code, Playwright with Chromium, curl, git, and
 jq. The build compiles the binary against the contract's JSON schemas, from the directory that
-`CONTRACT_SCHEMAS` names.
+`CONTRACT_SCHEMAS` names. codex-cli is copied from the named context `codex`, the install
+directory of the codex the harness's host runs, so the image carries the host's version and
+pins none.
 
 ## Commands
 
