@@ -94,7 +94,7 @@ impl Input {
     }
 }
 
-/// How the agent ended one work order: its final message, and where it worked.
+/// How the agent ended one work order: its final message, and the directory it worked in.
 #[derive(Debug, Clone, Serialize)]
 pub struct WorkResult {
     pub work_order_id: String,
@@ -191,8 +191,9 @@ impl Decision {
     }
 }
 
-/// One unit of work for the agent, in its own workspace directory.
-#[derive(Debug, Clone, Serialize)]
+/// One unit of work for the agent. The agent works in the one workspace; the brief's text and
+/// files are kept in `brief_dir`, under the system's data directory.
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub struct WorkOrder {
     pub work_order_id: String,
     pub goal: String,
@@ -201,7 +202,7 @@ pub struct WorkOrder {
     pub confidence: Option<f64>,
     pub reason: Vec<String>,
     pub constraints: Vec<String>,
-    pub directory: String,
+    pub brief_dir: String,
 }
 
 /// One item that might govern a work order: a statement or a Knowledge record.
@@ -240,7 +241,8 @@ impl Selection {
     }
 }
 
-/// What the agent reads: the text, the files beside it, and the items it holds.
+/// What the agent reads: the text, the files beside it (each path relative to the work order's
+/// brief directory), and the items it holds.
 #[derive(Debug, Clone, Default)]
 pub struct Brief {
     pub text: String,

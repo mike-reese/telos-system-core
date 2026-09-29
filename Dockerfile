@@ -22,10 +22,11 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates git jq \
  && rm -rf /var/lib/apt/lists/*
 # The user `agent`, uid 1000, home `/home/agent`: the node image's `node` user, renamed. The
-# login files are placed into the home before start; the image makes none of them.
+# login files are placed into the home before start; the image makes none of them. The
+# workspace is where the agent works; `/var/lib/system` is the system's own state.
 RUN usermod -l agent -d /home/agent -m node && groupmod -n agent node \
- && mkdir -p /workspace /telemetry \
- && chown agent:agent /workspace /telemetry
+ && mkdir -p /workspace /var/lib/system \
+ && chown agent:agent /workspace /var/lib/system
 # Dolt, the store.
 RUN curl -fsSL https://github.com/dolthub/dolt/releases/download/v2.3.5/dolt-linux-amd64.tar.gz \
     | tar -xz -C /tmp \

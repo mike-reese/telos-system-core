@@ -1,8 +1,9 @@
 //! The front: one call, the submission of a prompt.
 //!
-//! The system is built once at start. Each accepted prompt is queued and runs after the one
-//! before it, in one worker thread. The front refuses no later prompt. The end of a prompt's
-//! work is its `terminal` record; the front serves no other call.
+//! The system is built once at start. Each accepted prompt gets the system's own id, the
+//! `submission_id` of its receipt, is queued, and runs after the one before it, in one worker
+//! thread. The front refuses no later prompt. The end of a prompt's work is its `terminal`
+//! record; the front serves no other call.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -35,8 +36,7 @@ fn receipt(body: &Value) -> Result<Value, String> {
         "submission-{}",
         &crate::values::sha256(&format!("{}{body}", crate::values::now()))[..12]
     );
-    let receipt =
-        json!({"contract_version": contract::version(), "submission_id": id, "key": body["key"]});
+    let receipt = json!({"contract_version": contract::version(), "submission_id": id});
     contract::validate("submission_receipt", &receipt)?;
     Ok(receipt)
 }
@@ -53,13 +53,14 @@ pub fn serve(
     let (queue, prompts) = mpsc::channel::<(String, String)>();
     let worker = system.clone();
     thread::spawn(move || {
-        for (task, key) in prompts {
-            let ran = catch_unwind(AssertUnwindSafe(|| run_prompt(&worker, &task, &key)));
+        for (task, prompt_id) in prompts {
+            let ran = catch_unwind(AssertUnwindSafe(|| run_prompt(&worker, &task, &prompt_id)));
             if ran.is_err() {
                 worker.recorder.terminal(
                     "failed",
                     "error",
                     "the loop ended by a fault in the process",
+                    worker.deadline.elapsed(),
                 );
             }
         }
@@ -79,8 +80,11 @@ pub fn serve(
             Ok((body, receipt)) => {
                 reply(request, 201, &receipt);
                 let task = body["task"].as_str().unwrap_or_default().to_string();
-                let key = body["key"].as_str().unwrap_or_default().to_string();
-                let _ = queue.send((task, key));
+                let prompt_id = receipt["submission_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let _ = queue.send((task, prompt_id));
             }
             Err(error) => reply(request, 400, &json!({"error": error})),
         }

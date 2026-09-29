@@ -1,4 +1,5 @@
-//! The store: one Dolt database, `knowledge`, served by `dolt sql-server` for this process.
+//! The store: one Dolt database, `knowledge`, served by `dolt sql-server` for this process. It
+//! lives under the system's data directory, the system's own memory.
 //!
 //! Knowledge, the Truth, the work orders, and the raw agent sessions are tables of it. Each
 //! write that ends a step is one Dolt commit, so every revision can be read back with
@@ -7,7 +8,7 @@
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Child;
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ use mysql::prelude::Queryable;
 use mysql::{Conn, OptsBuilder, Params, Row, Value as Sql};
 
 use crate::errors::{LoopEnd, Result};
+use crate::process::command;
 use crate::values::{Component, Record, Statement, WorkOrder, now, sha256};
 
 pub const DATABASE: &str = "knowledge";
@@ -24,7 +26,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 const SCHEMA: &[&str] = &[
     "CREATE TABLE information (
-        record_id VARCHAR(32) PRIMARY KEY, seq INT NOT NULL, prompt_key VARCHAR(255) NOT NULL,
+        record_id VARCHAR(32) PRIMARY KEY, seq INT NOT NULL, prompt_id VARCHAR(255) NOT NULL,
         pass INT NOT NULL, work_order_id VARCHAR(32) NULL, principal VARCHAR(32) NULL,
         channel VARCHAR(32) NULL, label VARCHAR(1024) NOT NULL, content LONGTEXT NOT NULL,
         content_sha256 CHAR(64) NOT NULL, received_at VARCHAR(40) NOT NULL)",
@@ -38,17 +40,17 @@ const SCHEMA: &[&str] = &[
         support JSON NOT NULL, observed BOOL NOT NULL, valid_until VARCHAR(40) NULL,
         note TEXT NULL, current BOOL NOT NULL, PRIMARY KEY (statement_id, version))",
     "CREATE TABLE revisions (
-        revision INT PRIMARY KEY, prompt_key VARCHAR(255) NOT NULL, pass INT NOT NULL,
+        revision INT PRIMARY KEY, prompt_id VARCHAR(255) NOT NULL, pass INT NOT NULL,
         applied INT NOT NULL, rejected INT NOT NULL, downgraded INT NOT NULL,
         created_at VARCHAR(40) NOT NULL)",
     "CREATE TABLE rejections (
         revision INT NOT NULL, n INT NOT NULL, operation JSON NOT NULL, reason TEXT NOT NULL,
         PRIMARY KEY (revision, n))",
     "CREATE TABLE work_orders (
-        work_order_id VARCHAR(32) PRIMARY KEY, prompt_key VARCHAR(255) NOT NULL, pass INT NOT NULL,
+        work_order_id VARCHAR(32) PRIMARY KEY, prompt_id VARCHAR(255) NOT NULL, pass INT NOT NULL,
         goal LONGTEXT NOT NULL, done_condition LONGTEXT NULL, action_class VARCHAR(32) NULL,
         confidence DOUBLE NULL, reason JSON NOT NULL, constraints_list JSON NOT NULL,
-        directory VARCHAR(512) NOT NULL, brief LONGTEXT NULL, brief_tokens INT NULL,
+        brief_dir VARCHAR(512) NOT NULL, brief LONGTEXT NULL, brief_tokens INT NULL,
         created_at VARCHAR(40) NOT NULL)",
     "CREATE TABLE session_events (
         work_order_id VARCHAR(32) NOT NULL, n INT NOT NULL, agent VARCHAR(32) NOT NULL,
@@ -63,7 +65,6 @@ fn dolt_error(message: impl Into<String>) -> LoopEnd {
 /// One `dolt sql-server` for this process, and one connection to it.
 pub struct Store {
     root: PathBuf,
-    data_dir: PathBuf,
     server: Mutex<Child>,
     connection: Mutex<Conn>,
 }
@@ -78,7 +79,7 @@ impl Store {
             ("user.name", "telos-system-core"),
             ("user.email", "telos-system-core@localhost"),
         ] {
-            let status = Command::new("dolt")
+            let status = command("dolt")
                 .args(["config", "--global", "--add", key, value])
                 .env("DOLT_ROOT_PATH", &dolt_root)
                 .current_dir(root)
@@ -93,7 +94,7 @@ impl Store {
         let port = free_port().map_err(|e| dolt_error(e.to_string()))?;
         let log =
             fs::File::create(root.join("sql-server.log")).map_err(|e| dolt_error(e.to_string()))?;
-        let server = Command::new("dolt")
+        let server = command("dolt")
             .args([
                 "sql-server",
                 "--host",
@@ -114,7 +115,6 @@ impl Store {
         let connection = connect(&mut server, port)?;
         let store = Store {
             root: root.to_path_buf(),
-            data_dir,
             server: Mutex::new(server),
             connection: Mutex::new(connection),
         };
@@ -169,15 +169,6 @@ impl Store {
         self.count("SELECT COUNT(*) FROM dolt_log")
     }
 
-    /// Copy the database directory, with its whole history, to `destination`.
-    pub fn copy_to(&self, destination: &Path) -> std::io::Result<()> {
-        let _held = self.connection.lock().unwrap();
-        if destination.exists() {
-            fs::remove_dir_all(destination)?;
-        }
-        copy_dir(&self.data_dir.join(DATABASE), destination)
-    }
-
     pub fn close(&self) {
         let mut server = self.server.lock().unwrap();
         if matches!(server.try_wait(), Ok(None)) {
@@ -203,7 +194,7 @@ impl Store {
         self.count("SELECT COUNT(*) FROM information")
     }
 
-    pub fn add_records(&self, records: &[Record], prompt_key: &str, pass: i64) -> Result<()> {
+    pub fn add_records(&self, records: &[Record], prompt_id: &str, pass: i64) -> Result<()> {
         let start = self.knowledge_size()?;
         for (offset, r) in records.iter().enumerate() {
             let label: String = r.label.chars().take(1024).collect();
@@ -212,7 +203,7 @@ impl Store {
                 Params::Positional(vec![
                     r.record_id.clone().into(),
                     (start + offset as i64).into(),
-                    prompt_key.into(),
+                    prompt_id.into(),
                     pass.into(),
                     r.work_order_id.clone().into(),
                     r.principal.clone().into(),
@@ -311,7 +302,7 @@ impl Store {
     pub fn write_revision(
         &self,
         revision: i64,
-        prompt_key: &str,
+        prompt_id: &str,
         pass: i64,
         new_versions: &[Statement],
         closed: &[(String, i64)],
@@ -353,7 +344,7 @@ impl Store {
             "INSERT INTO revisions VALUES (?,?,?,?,?,?,?)",
             Params::Positional(vec![
                 revision.into(),
-                prompt_key.into(),
+                prompt_id.into(),
                 pass.into(),
                 (new_versions.len() as i64).into(),
                 (rejected.len() as i64).into(),
@@ -366,12 +357,12 @@ impl Store {
 
     // Work orders and sessions.
 
-    pub fn add_work_order(&self, order: &WorkOrder, prompt_key: &str, pass: i64) -> Result<()> {
+    pub fn add_work_order(&self, order: &WorkOrder, prompt_id: &str, pass: i64) -> Result<()> {
         self.execute(
             "INSERT INTO work_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             Params::Positional(vec![
                 order.work_order_id.clone().into(),
-                prompt_key.into(),
+                prompt_id.into(),
                 pass.into(),
                 order.goal.clone().into(),
                 order.done_condition.clone().into(),
@@ -379,7 +370,7 @@ impl Store {
                 order.confidence.into(),
                 serde_json::to_string(&order.reason).unwrap().into(),
                 serde_json::to_string(&order.constraints).unwrap().into(),
-                order.directory.clone().into(),
+                order.brief_dir.clone().into(),
                 Sql::NULL,
                 Sql::NULL,
                 now().into(),
@@ -444,20 +435,6 @@ fn free_port() -> std::io::Result<u16> {
 
 fn head(sql: &str) -> String {
     sql.chars().take(200).collect()
-}
-
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(to)?;
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
 }
 
 /// A text column. A JSON or text column may come back as bytes.

@@ -259,7 +259,7 @@ impl EnvelopeIngest {
             return format!("evidence {relative}: no such file");
         };
         if !path.starts_with(&base) {
-            return format!("evidence {relative}: outside the work order's directory, not read");
+            return format!("evidence {relative}: outside the working directory, not read");
         }
         match fs::read(&path) {
             Ok(bytes) => {

@@ -1,5 +1,8 @@
 //! Embeds the contract's JSON schemas from the directory `CONTRACT_SCHEMAS`.
 
+// A build script's stdout is Cargo's directives, not the records of the process.
+#![allow(clippy::disallowed_macros)]
+
 use std::env;
 use std::fmt::Write as _;
 use std::fs;

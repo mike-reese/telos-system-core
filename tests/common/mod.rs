@@ -1,14 +1,16 @@
 //! Shared inputs of the tests: a configuration, a small environment, and a running process.
 //!
-//! The process runs as it runs in the image: `serve` with a configuration file, a records file,
-//! an empty workspace, and a real Dolt store. A prompt enters by the one call.
+//! The process runs as it runs in the image: `serve` with a configuration file, a workspace, a
+//! data directory with a real Dolt store, and its records on stdout. The helper reads that stdout
+//! as whatever runs the process would, and keeps each line in `records.jsonl` beside it. A prompt enters by the
+//! one call.
 
 #![allow(dead_code)]
 
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,6 +19,9 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tiny_http::{Header, Response, Server};
 
+use telos_system_core::composition::STORE_DIR;
+use telos_system_core::contract;
+use telos_system_core::process::command;
 use telos_system_core::registry::SLOTS;
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_telos-system-core");
@@ -148,62 +153,77 @@ fn free_port() -> u16 {
 /// One `serve` process with its own directories.
 pub struct Running {
     _root: TempDir,
-    pub telemetry: PathBuf,
     pub workspace: PathBuf,
+    pub data: PathBuf,
+    /// Every line of the process's stdout, as it came, also kept in `records_file`.
+    lines: Arc<Mutex<Vec<String>>>,
+    pub records_file: PathBuf,
     pub port: u16,
-    pub key: String,
     child: Child,
 }
 
 impl Running {
     pub fn start(configuration: &Value, environment_url: &str, sandbox: &str) -> Running {
         let root = tempfile::tempdir().unwrap();
-        let telemetry = root.path().join("telemetry");
         let workspace = root.path().join("workspace");
-        fs::create_dir(&telemetry).unwrap();
+        let data = root.path().join("data");
         fs::create_dir(&workspace).unwrap();
         let config = root.path().join("config.json");
         fs::write(&config, configuration.to_string()).unwrap();
         let port = free_port();
-        let key = "key-1".to_string();
-        let child = Command::new(BINARY)
+        let mut child = command(BINARY)
             .arg("serve")
             .arg("--config")
             .arg(&config)
-            .arg("--telemetry-dir")
-            .arg(&telemetry)
             .arg("--workspace-dir")
             .arg(&workspace)
-            .args([
-                "--environment-url",
-                environment_url,
-                "--key",
-                &key,
-                "--commit",
-                &"0".repeat(40),
-            ])
+            .arg("--data-dir")
+            .arg(&data)
+            .args(["--environment-url", environment_url])
             .args(["--port", &port.to_string(), "--agent-sandbox", sandbox])
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let records_file = root.path().join("records.jsonl");
+        let lines = Arc::new(Mutex::new(vec![]));
+        let (kept, stdout) = (lines.clone(), child.stdout.take().unwrap());
+        let mut file = fs::File::create(&records_file).unwrap();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(|l| l.ok()) {
+                let _ = writeln!(file, "{line}");
+                kept.lock().unwrap().push(line);
+            }
+        });
         Running {
             _root: root,
-            telemetry,
             workspace,
+            data,
+            lines,
+            records_file,
             port,
-            key,
             child,
         }
     }
 
+    /// Every record on stdout so far. Each line must be a record: stdout holds nothing else.
     pub fn records(&self) -> Vec<Value> {
-        fs::read_to_string(self.telemetry.join("records.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| serde_json::from_str(l).unwrap())
+        self.lines
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not a record: {l}: {e}")))
             .collect()
+    }
+
+    /// The Dolt database of the store, under the data directory.
+    pub fn knowledge(&self) -> PathBuf {
+        self.data.join(STORE_DIR).join("data").join("knowledge")
+    }
+
+    /// The brief directory of one work order, under the data directory.
+    pub fn brief_dir(&self, work_order_id: &str) -> PathBuf {
+        self.data.join("briefs").join(work_order_id)
     }
 
     pub fn count(&self, event: &str) -> usize {
@@ -232,7 +252,7 @@ impl Running {
     }
 
     pub fn submit(&self, task: &str) -> Value {
-        let body = json!({"contract_version": "0.13.0", "task": task, "key": self.key});
+        let body = json!({"contract_version": contract::version(), "task": task});
         let reply = ureq::post(&format!(
             "http://127.0.0.1:{}/interface/submissions",
             self.port
@@ -254,9 +274,7 @@ impl Running {
 
     pub fn stop(&mut self) -> Option<i32> {
         if let Ok(None) = self.child.try_wait() {
-            let _ = Command::new("kill")
-                .arg(self.child.id().to_string())
-                .status();
+            let _ = command("kill").arg(self.child.id().to_string()).status();
             let deadline = Instant::now() + Duration::from_secs(20);
             while Instant::now() < deadline {
                 if let Ok(Some(status)) = self.child.try_wait() {
@@ -292,10 +310,19 @@ pub fn terminal(records: &[Value]) -> &Value {
         .unwrap()["payload"]
 }
 
+/// A number of a `dolt sql -r json` row. Through a running server, Dolt writes it as a string.
+pub fn number(value: &Value) -> i64 {
+    value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
+        .unwrap_or_else(|| panic!("not a number: {value}"))
+}
+
 pub fn dolt_json(dir: &Path, query: &str) -> Value {
-    let output = Command::new("dolt")
+    let output = command("dolt")
         .args(["sql", "-r", "json", "-q", query])
         .current_dir(dir)
+        .stdout(Stdio::piped())
         .output()
         .unwrap();
     assert!(

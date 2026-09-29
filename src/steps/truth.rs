@@ -514,7 +514,7 @@ impl TruthCommit for Commit {
         }
         let commit = self.store.write_revision(
             revision,
-            &cx.prompt_key,
+            &cx.prompt_id,
             cx.pass,
             &new_versions,
             &closed,

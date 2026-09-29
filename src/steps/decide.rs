@@ -33,17 +33,17 @@ pub struct OrderSummary {
 #[derive(Debug, Clone, Default)]
 pub struct PromptState {
     pub task: String,
-    pub prompt_key: String,
+    pub prompt_id: String,
     pub orders: Vec<OrderSummary>,
     /// Refusals of "done" by the gate in a row.
     pub refused_done: usize,
 }
 
 impl PromptState {
-    pub fn new(task: &str, prompt_key: &str) -> Self {
+    pub fn new(task: &str, prompt_id: &str) -> Self {
         PromptState {
             task: task.into(),
-            prompt_key: prompt_key.into(),
+            prompt_id: prompt_id.into(),
             ..Self::default()
         }
     }

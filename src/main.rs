@@ -1,9 +1,10 @@
 //! The commands of telos-system-core.
 //!
 //! `catalog` prints the system catalog and exits; it starts nothing and calls no model.
-//! `serve` builds the system from the configuration file and starts the front; once the front
-//! is bound it writes `ready` as the first record. A configuration that does not build ends the
-//! command with exit code 2. `inspect` reports what each step read and what the agent read.
+//! `serve` builds the system from the configuration file and starts the front; its records go
+//! to stdout, and once the front is bound it writes `ready` as the first of them. A
+//! configuration that does not build ends the command with exit code 2. `inspect` reports what
+//! each step read and what the agent read, from a file of the records.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -13,6 +14,7 @@ use std::sync::atomic::AtomicBool;
 use clap::{Parser, Subcommand};
 
 use telos_system_core::composition::build_system;
+use telos_system_core::telemetry::Recorder;
 use telos_system_core::{inspect, registry, server};
 
 #[derive(Parser)]
@@ -29,22 +31,18 @@ struct Cli {
 enum Commands {
     /// Print the system catalog.
     Catalog,
-    /// Build the system and start the front.
+    /// Build the system and start the front. The records go to stdout.
     Serve {
         #[arg(long)]
         config: PathBuf,
-        #[arg(long)]
-        telemetry_dir: PathBuf,
+        /// Where the agent works.
         #[arg(long)]
         workspace_dir: PathBuf,
+        /// The system's own state: the store and the briefs.
+        #[arg(long)]
+        data_dir: PathBuf,
         #[arg(long)]
         environment_url: String,
-        /// The key of every record.
-        #[arg(long)]
-        key: String,
-        /// The commit of this code.
-        #[arg(long)]
-        commit: String,
         #[arg(long, default_value = "127.0.0.1")]
         host: String,
         #[arg(long, default_value_t = 8090)]
@@ -55,7 +53,7 @@ enum Commands {
     },
     /// Report what each step read and what the agent read.
     Inspect {
-        /// A telemetry directory or a records file.
+        /// A file of the records, or a directory that holds `records.jsonl`.
         path: PathBuf,
         /// With --step: one pass.
         #[arg(long = "pass")]
@@ -72,6 +70,15 @@ enum Commands {
     },
 }
 
+/// The catalog command's one output. `serve` prints nothing: its stdout is the records.
+#[allow(clippy::disallowed_macros)]
+fn print_catalog() {
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&registry::catalog()).unwrap()
+    );
+}
+
 fn refuse(message: String) -> ExitCode {
     eprintln!("telos-system-core: {message}");
     ExitCode::from(2)
@@ -80,37 +87,26 @@ fn refuse(message: String) -> ExitCode {
 fn main() -> ExitCode {
     match Cli::parse().command {
         Commands::Catalog => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&registry::catalog()).unwrap()
-            );
+            print_catalog();
             ExitCode::SUCCESS
         }
         Commands::Serve {
             config,
-            telemetry_dir,
             workspace_dir,
+            data_dir,
             environment_url,
-            key,
-            commit,
             host,
             port,
             agent_sandbox,
         } => {
-            if !telemetry_dir.is_dir() {
+            if !workspace_dir.is_dir() {
                 return refuse(format!(
-                    "--telemetry-dir {} is not a directory",
-                    telemetry_dir.display()
-                ));
-            }
-            let empty = std::fs::read_dir(&workspace_dir)
-                .map(|mut d| d.next().is_none())
-                .unwrap_or(false);
-            if !empty {
-                return refuse(format!(
-                    "--workspace-dir {} must be an empty directory",
+                    "--workspace-dir {} is not a directory",
                     workspace_dir.display()
                 ));
+            }
+            if let Err(error) = std::fs::create_dir_all(&data_dir) {
+                return refuse(format!("--data-dir {}: {error}", data_dir.display()));
             }
             let configuration = match std::fs::read_to_string(&config)
                 .map_err(|e| e.to_string())
@@ -121,12 +117,11 @@ fn main() -> ExitCode {
             };
             let system = match build_system(
                 configuration,
-                &telemetry_dir,
                 &workspace_dir,
+                &data_dir,
                 &environment_url,
-                &key,
-                &commit,
                 &agent_sandbox,
+                Recorder::stdout(),
             ) {
                 Ok(system) => Arc::new(system),
                 Err(error) => return refuse(format!("the configuration does not build: {error}")),

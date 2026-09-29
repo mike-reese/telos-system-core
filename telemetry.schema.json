@@ -1,0 +1,766 @@
+{
+  "events": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Event",
+    "description": "Every event the system writes besides the three the contract reserves: `ready`,\n`measurement`, and `terminal`.",
+    "oneOf": [
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "prompt_started"
+          },
+          "payload": {
+            "$ref": "#/$defs/PromptStarted"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "exchange"
+          },
+          "payload": {
+            "$ref": "#/$defs/ExchangeRecord"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "step"
+          },
+          "payload": {
+            "$ref": "#/$defs/StepRecord"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "work_order"
+          },
+          "payload": {
+            "$ref": "#/$defs/WorkOrderRecord"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "brief"
+          },
+          "payload": {
+            "$ref": "#/$defs/BriefRecord"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "agent_action"
+          },
+          "payload": {
+            "$ref": "#/$defs/AgentActionRecord"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "agent_ended"
+          },
+          "payload": {
+            "$ref": "#/$defs/AgentEnded"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "prompt_ended"
+          },
+          "payload": {
+            "$ref": "#/$defs/PromptEnded"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      }
+    ],
+    "$defs": {
+      "PromptStarted": {
+        "description": "A prompt was accepted and its loop starts.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "task": {
+            "type": "string"
+          },
+          "environment_url": {
+            "type": "string"
+          },
+          "agent_url": {
+            "description": "The address the agent is given: the proxy's, or the environment's own.",
+            "type": "string"
+          },
+          "forms": {
+            "description": "The form of each slot."
+          },
+          "controls": true,
+          "limits": true
+        },
+        "required": [
+          "prompt_id",
+          "task",
+          "environment_url",
+          "agent_url",
+          "forms",
+          "controls",
+          "limits"
+        ]
+      },
+      "ExchangeRecord": {
+        "description": "One request of the agent to the environment, as the proxy recorded it.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "n": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "work_order_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "response_chars": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "duration_ms": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "required": [
+          "prompt_id",
+          "n",
+          "method",
+          "path",
+          "status",
+          "content_type",
+          "response_chars",
+          "duration_ms"
+        ]
+      },
+      "StepRecord": {
+        "description": "One step call: what it read, what it made, its model calls, and its time.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "pass": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "step": {
+            "type": "string"
+          },
+          "form": {
+            "type": "string"
+          },
+          "work_order_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "duration_ms": {
+            "type": "number",
+            "format": "double"
+          },
+          "usage": true,
+          "read": true,
+          "produced": true,
+          "calls": {
+            "description": "Each model call with its exact prompt and reply.",
+            "type": "array",
+            "items": true
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "prompt_id",
+          "pass",
+          "step",
+          "form",
+          "duration_ms",
+          "usage",
+          "read",
+          "produced",
+          "calls"
+        ]
+      },
+      "WorkOrderRecord": {
+        "description": "A work order was issued.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "pass": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "work_order_id": {
+            "type": "string"
+          },
+          "goal": {
+            "type": "string"
+          },
+          "done_condition": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "action_class": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "reason": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "constraints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "brief_dir": {
+            "type": "string"
+          },
+          "working_directory": {
+            "description": "Where the agent works: the one workspace.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt_id",
+          "pass",
+          "work_order_id",
+          "goal",
+          "reason",
+          "constraints",
+          "brief_dir",
+          "working_directory"
+        ]
+      },
+      "BriefRecord": {
+        "description": "The brief of a work order: its text, its files, and the items it holds.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "pass": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "work_order_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "files": {
+            "description": "The files beside the brief, relative to the work order's brief directory.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "tokens": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "prompt_id",
+          "pass",
+          "work_order_id",
+          "text",
+          "files",
+          "items",
+          "tokens"
+        ]
+      },
+      "AgentActionRecord": {
+        "description": "One thing the agent did.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "work_order_id": {
+            "type": "string"
+          },
+          "n": {
+            "description": "The count of actions of the process so far, this one included.",
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "tool": {
+            "description": "`shell`, `file_change`, `message`, `reasoning`, `web_search`, or the tool's own name.",
+            "type": "string"
+          },
+          "reference": {
+            "description": "The command, the file path, the address, or the text.",
+            "type": "string"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "output_chars": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "prompt_id",
+          "work_order_id",
+          "n",
+          "tool",
+          "reference"
+        ]
+      },
+      "AgentEnded": {
+        "description": "The agent ended one work order.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "pass": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "work_order_id": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "stop_reason": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "actions": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "session_lines": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "duration_ms": {
+            "type": "number",
+            "format": "double"
+          },
+          "usage": true,
+          "final_message": {
+            "type": "string"
+          },
+          "stderr_tail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt_id",
+          "pass",
+          "work_order_id",
+          "agent",
+          "stop_reason",
+          "actions",
+          "session_lines",
+          "duration_ms",
+          "usage",
+          "final_message",
+          "stderr_tail"
+        ]
+      },
+      "PromptEnded": {
+        "description": "A prompt's loop ended.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "stop_reason": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "passes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "work_orders": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "elapsed_s": {
+            "type": "number",
+            "format": "double"
+          },
+          "tokens": {
+            "description": "Every model token of the process, by kind."
+          },
+          "loop_tokens": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "agent_tokens": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "seconds": {
+            "description": "Seconds by step, and of the agent."
+          }
+        },
+        "required": [
+          "prompt_id",
+          "status",
+          "stop_reason",
+          "detail",
+          "passes",
+          "work_orders",
+          "elapsed_s",
+          "tokens",
+          "loop_tokens",
+          "agent_tokens",
+          "seconds"
+        ]
+      }
+    }
+  },
+  "measurements": [
+    {
+      "name": "total_tokens",
+      "description": "Every model token so far.",
+      "role": "cost"
+    },
+    {
+      "name": "input_tokens",
+      "description": "Input tokens so far, cached ones included.",
+      "role": "cost"
+    },
+    {
+      "name": "cached_input_tokens",
+      "description": "Input tokens read from a cache so far.",
+      "role": "cost"
+    },
+    {
+      "name": "output_tokens",
+      "description": "Output tokens so far.",
+      "role": "cost"
+    },
+    {
+      "name": "reasoning_tokens",
+      "description": "Reasoning tokens so far, part of output.",
+      "role": "cost"
+    },
+    {
+      "name": "elapsed_s",
+      "description": "Seconds from the submission of the prompt to now.",
+      "role": "cost"
+    },
+    {
+      "name": "loop_tokens",
+      "description": "Tokens of the outer loop's model calls so far.",
+      "role": "cost"
+    },
+    {
+      "name": "agent_tokens",
+      "description": "Tokens of the agent so far.",
+      "role": "cost"
+    },
+    {
+      "name": "brief_tokens",
+      "description": "Estimated tokens of the latest brief.",
+      "role": "cost"
+    },
+    {
+      "name": "interpret_tokens",
+      "description": "Tokens of the interpret step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "truth_evidence_tokens",
+      "description": "Tokens of the truth_evidence step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "truth_judgment_tokens",
+      "description": "Tokens of the truth_judgment step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "decide_tokens",
+      "description": "Tokens of the decide step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "context_retrieve_tokens",
+      "description": "Tokens of the context_retrieve step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "context_select_tokens",
+      "description": "Tokens of the context_select step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "capture_seconds",
+      "description": "Seconds in the capture step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "ingest_seconds",
+      "description": "Seconds in the ingest step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "interpret_seconds",
+      "description": "Seconds in the interpret step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "retain_seconds",
+      "description": "Seconds in the retain step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "truth_evidence_seconds",
+      "description": "Seconds in the truth_evidence step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "truth_judgment_seconds",
+      "description": "Seconds in the truth_judgment step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "truth_commit_seconds",
+      "description": "Seconds in the truth_commit step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "decide_seconds",
+      "description": "Seconds in the decide step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "confidence_gate_seconds",
+      "description": "Seconds in the confidence_gate step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "context_retrieve_seconds",
+      "description": "Seconds in the context_retrieve step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "context_select_seconds",
+      "description": "Seconds in the context_select step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "context_assemble_seconds",
+      "description": "Seconds in the context_assemble step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "agent_seconds",
+      "description": "Seconds in the agent step so far.",
+      "role": "cost"
+    },
+    {
+      "name": "passes",
+      "description": "Passes of the outer loop.",
+      "role": "count"
+    },
+    {
+      "name": "work_orders",
+      "description": "Work orders given to the agent.",
+      "role": "count"
+    },
+    {
+      "name": "knowledge_records",
+      "description": "Records kept in Knowledge.",
+      "role": "count"
+    },
+    {
+      "name": "truth_statements",
+      "description": "Current statements in the Truth.",
+      "role": "count"
+    },
+    {
+      "name": "captured_exchanges",
+      "description": "Exchanges with the environment the proxy recorded.",
+      "role": "count"
+    },
+    {
+      "name": "agent_actions",
+      "description": "Tool calls, messages, and reasoning notes of the agent.",
+      "role": "count"
+    },
+    {
+      "name": "operations_rejected",
+      "description": "Truth operations the commit refused.",
+      "role": "count"
+    },
+    {
+      "name": "operations_downgraded",
+      "description": "Truth operations the commit wrote as asserted, not accepted.",
+      "role": "count"
+    },
+    {
+      "name": "gate_interventions",
+      "description": "Decisions the confidence gate changed.",
+      "role": "count"
+    },
+    {
+      "name": "records_not_interpreted",
+      "description": "Records left out of interpretation by its budget.",
+      "role": "count"
+    },
+    {
+      "name": "brief_items",
+      "description": "Items in the latest brief.",
+      "role": "count"
+    }
+  ]
+}

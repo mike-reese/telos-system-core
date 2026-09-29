@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::errors::{LoopEnd, ReplyInvalid, Result};
-use crate::process::run_streaming;
+use crate::process::{self, run_streaming};
 
 pub const CODEX: &str = "codex-cli";
 pub const CLAUDE: &str = "claude-code";
@@ -160,7 +160,7 @@ impl ModelClient {
     fn command(&self, workdir: &std::path::Path, last_message: &std::path::Path) -> Command {
         let mut command;
         if self.agent_harness == CODEX {
-            command = Command::new("codex");
+            command = process::command("codex");
             command.args(["exec", "--json", "--ephemeral", "--skip-git-repo-check"]);
             command.args(["--ignore-user-config", "-C"]).arg(workdir);
             if self.sandbox == "container" {
@@ -175,7 +175,7 @@ impl ModelClient {
             ]);
             command.arg("-o").arg(last_message).arg("-");
         } else {
-            command = Command::new("claude");
+            command = process::command("claude");
             command.args([
                 "--print",
                 "--output-format",

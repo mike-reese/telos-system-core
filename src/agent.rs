@@ -15,9 +15,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::model::{CODEX, NO_AGENT, Usage, claude_usage, codex_usage};
-use crate::process::run_streaming;
+use crate::process::{self, run_streaming};
 
-pub const BRIEF_FILE: &str = "BRIEF.md";
 const TEXT_LIMIT: usize = 2000;
 
 /// The command inside a `bash -lc '...'` wrapper, as codex runs a shell command.
@@ -40,7 +39,7 @@ pub fn unwrap_shell(command: &str) -> String {
 }
 
 /// One thing the agent did: a tool call, a message, or a note of its reasoning.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
 pub struct Action {
     /// `shell`, `file_change`, `message`, `reasoning`, `web_search`, or the tool's own name.
     pub tool: String,
@@ -192,7 +191,7 @@ impl Agent {
     fn command(&self, directory: &Path, last_message: &Path) -> Command {
         let mut command;
         if self.name == CODEX {
-            command = Command::new("codex");
+            command = process::command("codex");
             command.args(["exec", "--json", "--ephemeral", "--skip-git-repo-check"]);
             command.args(["--ignore-user-config", "-C"]).arg(directory);
             if self.sandbox == "container" {
@@ -207,7 +206,7 @@ impl Agent {
             ]);
             command.arg("-o").arg(last_message).arg("-");
         } else {
-            command = Command::new("claude");
+            command = process::command("claude");
             command.args(["--print", "--output-format", "stream-json", "--verbose"]);
             command.args(["--dangerously-skip-permissions", "--no-session-persistence"]);
             command.args([
@@ -221,28 +220,26 @@ impl Agent {
         command
     }
 
-    /// Do one work order. `none` writes the brief and returns at once, with no model call.
+    /// Do one work order in `directory`, the workspace, with the brief on stdin. `scratch` is
+    /// the work order's own directory outside the workspace: the tool's last message is kept
+    /// there. `none` returns at once, with no model call.
     pub fn run(
         &self,
         brief: &str,
         directory: &Path,
+        scratch: &Path,
         time_left: f64,
         on_line: &mut dyn FnMut(&str),
         on_action: &mut dyn FnMut(&Action),
     ) -> AgentRun {
-        let _ = fs::write(directory.join(BRIEF_FILE), brief);
         if self.name == NO_AGENT {
             return AgentRun {
-                final_message: "No agent ran. The brief is in BRIEF.md.".into(),
+                final_message: "No agent ran.".into(),
                 stop_reason: "no_agent".into(),
                 ..AgentRun::default()
             };
         }
-        let name = directory
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let last_message = directory.with_file_name(format!(".{name}.last-message.txt"));
+        let last_message = scratch.join("last-message.txt");
         let mut run = AgentRun {
             stop_reason: "ended".into(),
             ..AgentRun::default()

@@ -1,0 +1,9 @@
+# Stdout carries the records and nothing else: whatever runs the process reads it line by line. A print, or a child that inherits stdout, would put a line there that is not a
+# record.
+disallowed-macros = [
+    { path = "std::println", reason = "stdout carries only records: use the recorder, or eprintln! for a log" },
+    { path = "std::print", reason = "stdout carries only records: use the recorder, or eprint! for a log" },
+]
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "use process::command, which never hands the child this process's stdout" },
+]

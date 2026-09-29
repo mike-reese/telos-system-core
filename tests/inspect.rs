@@ -2,20 +2,22 @@
 
 mod common;
 
-use std::process::Command;
+use std::process::Stdio;
 use std::time::Duration;
 
 use common::{BINARY, Running, null_configuration};
 use serde_json::json;
 use telos_system_core::agent::{claude_actions, codex_actions};
 use telos_system_core::inspect::reads_of_command;
+use telos_system_core::process::command;
 
 const TASK: &str = "Find the word on the page and post it.";
 
 fn inspect(args: &[&str]) -> String {
-    let output = Command::new(BINARY)
+    let output = command(BINARY)
         .arg("inspect")
         .args(args)
+        .stdout(Stdio::piped())
         .output()
         .unwrap();
     assert!(
@@ -30,7 +32,7 @@ fn inspect(args: &[&str]) -> String {
 fn inspect_reports_each_step_of_each_pass_and_the_work_order() {
     let mut running = Running::start(&null_configuration(), "http://127.0.0.1:9", "local");
     running.run(TASK, Duration::from_secs(60));
-    let report = inspect(&[running.telemetry.to_str().unwrap()]);
+    let report = inspect(&[running.records_file.to_str().unwrap()]);
     assert!(report.contains("Pass 1") && report.contains("Pass 2"));
     for step in ["capture", "truth_commit", "context_assemble"] {
         assert!(report.contains(step), "{step}");
@@ -43,7 +45,7 @@ fn inspect_prints_the_exact_input_of_one_step() {
     let mut running = Running::start(&null_configuration(), "http://127.0.0.1:9", "local");
     running.run(TASK, Duration::from_secs(60));
     let calls = inspect(&[
-        running.telemetry.to_str().unwrap(),
+        running.records_file.to_str().unwrap(),
         "--pass",
         "1",
         "--step",
@@ -55,20 +57,21 @@ fn inspect_prints_the_exact_input_of_one_step() {
 
 #[test]
 fn each_read_of_a_command_gets_its_class() {
-    let command = "cat BRIEF.md && sed -n 1,20p context/R-0003.txt && cat ../0001/fetch.sh \
-                   && curl -s http://127.0.0.1:8001/q7 && cat /etc/hosts && curl -s https://example.org/a";
+    let line = "sed -n 1,20p /var/lib/system/briefs/W-0002/context/R-0003.txt \
+                && cat tools/fetch.sh && curl -s http://127.0.0.1:8001/q7 && cat /etc/hosts \
+                && curl -s https://example.org/a";
     let classes: Vec<(String, &str)> = reads_of_command(
-        command,
-        "/workspace/0002",
+        line,
+        "/workspace",
+        "/var/lib/system/briefs/W-0002",
         &["http://127.0.0.1:8001".into()],
     )
     .into_iter()
     .map(|r| (r.reference, r.class))
     .collect();
     let expected = [
-        ("BRIEF.md", "brief"),
-        ("context/R-0003.txt", "brief"),
-        ("../0001/fetch.sh", "workspace"),
+        ("/var/lib/system/briefs/W-0002/context/R-0003.txt", "brief"),
+        ("tools/fetch.sh", "workspace"),
         ("http://127.0.0.1:8001/q7", "environment"),
         ("/etc/hosts", "system"),
         ("https://example.org/a", "web"),
@@ -95,10 +98,10 @@ fn a_codex_command_line_is_unwrapped_into_one_shell_action() {
 #[test]
 fn a_claude_tool_use_names_the_file_it_read() {
     let event = json!({"type": "assistant", "message": {"content": [
-        {"type": "tool_use", "name": "Read", "input": {"file_path": "/workspace/0002/BRIEF.md"}}]}});
+        {"type": "tool_use", "name": "Read", "input": {"file_path": "/workspace/notes.md"}}]}});
     let actions = claude_actions(&event);
     assert_eq!(
         (actions[0].tool.as_str(), actions[0].reference.as_str()),
-        ("Read", "/workspace/0002/BRIEF.md")
+        ("Read", "/workspace/notes.md")
     );
 }

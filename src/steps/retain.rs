@@ -49,7 +49,7 @@ impl Retain for DoltRetain {
         records: &[Record],
         components: &[Component],
     ) -> Result<()> {
-        self.store.add_records(records, &cx.prompt_key, cx.pass)?;
+        self.store.add_records(records, &cx.prompt_id, cx.pass)?;
         self.store.add_components(components, cx.pass, "retained")?;
         let commit = self.store.commit(&format!(
             "Pass {}: {} records, {} parts",

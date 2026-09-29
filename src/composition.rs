@@ -11,6 +11,7 @@ use crate::agent::Agent;
 use crate::capture::{Capture, CaptureProxy, NoCapture};
 use crate::contract;
 use crate::errors::{BuildError, LoopEnd, Result};
+use crate::events::Measure;
 use crate::model::{ModelClient, NO_AGENT};
 use crate::registry::{CONTROLS, FormSpec, SLOTS, slot, tool_of_model};
 use crate::steps::context::{
@@ -27,6 +28,10 @@ use crate::steps::{
 };
 use crate::store::Store;
 use crate::telemetry::Recorder;
+
+/// Under the data directory: the Dolt store, and the brief of each work order.
+pub const STORE_DIR: &str = "store";
+pub const BRIEFS_DIR: &str = "briefs";
 
 /// `limits.time_limit_s` for one prompt, counted from its start.
 pub struct Deadline {
@@ -47,7 +52,12 @@ impl Deadline {
     }
 
     pub fn left(&self) -> f64 {
-        self.time_limit_s - self.started.lock().unwrap().elapsed().as_secs_f64()
+        self.time_limit_s - self.elapsed()
+    }
+
+    /// Seconds since the prompt started.
+    pub fn elapsed(&self) -> f64 {
+        self.started.lock().unwrap().elapsed().as_secs_f64()
     }
 
     /// The time left, or the end of the loop when none is left.
@@ -82,12 +92,12 @@ pub struct Forms {
 /// The running counts of the process, for the measurements.
 #[derive(Default)]
 pub struct Counts {
-    pub values: HashMap<&'static str, u64>,
+    pub values: HashMap<Measure, u64>,
 }
 
 impl Counts {
-    pub fn add(&mut self, name: &'static str, by: u64) -> u64 {
-        let value = self.values.entry(name).or_insert(0);
+    pub fn add(&mut self, measure: Measure, by: u64) -> u64 {
+        let value = self.values.entry(measure).or_insert(0);
         *value += by;
         *value
     }
@@ -103,10 +113,11 @@ pub struct System {
     pub agent: Agent,
     pub ids: Arc<Ids>,
     pub deadline: Arc<Deadline>,
+    /// Where the agent works: one working area for every work order.
     pub workspace_dir: PathBuf,
-    pub telemetry_dir: PathBuf,
+    /// The system's own state: the store, and each work order's brief.
+    pub data_dir: PathBuf,
     pub environment_url: String,
-    pub commit: String,
     pub work_orders: Mutex<u64>,
     pub counts: Mutex<Counts>,
     _scratch: tempfile::TempDir,
@@ -239,12 +250,11 @@ pub fn check_configuration(
 /// Build the system once, at start. A configuration that does not build starts nothing.
 pub fn build_system(
     configuration: Value,
-    telemetry_dir: &Path,
     workspace_dir: &Path,
+    data_dir: &Path,
     environment_url: &str,
-    key: &str,
-    commit: &str,
     sandbox: &str,
+    recorder: Recorder,
 ) -> std::result::Result<System, BuildError> {
     let chosen = check_configuration(&configuration)?;
     let controls = &configuration["controls"];
@@ -253,9 +263,8 @@ pub fn build_system(
         .prefix("telos-system-core-")
         .tempdir()
         .map_err(|e| BuildError(e.to_string()))?;
-    let store = Arc::new(
-        Store::open(&scratch.path().join("store")).map_err(|e| BuildError(e.to_string()))?,
-    );
+    let store =
+        Arc::new(Store::open(&data_dir.join(STORE_DIR)).map_err(|e| BuildError(e.to_string()))?);
     let client = Arc::new(ModelClient {
         agent_harness: text("agent_harness"),
         model_id: text("model_id"),
@@ -355,8 +364,7 @@ pub fn build_system(
             _ => Box::new(NullAssemble),
         },
     };
-    let recorder =
-        Arc::new(Recorder::open(telemetry_dir, key).map_err(|e| BuildError(e.to_string()))?);
+    let recorder = Arc::new(recorder);
     let time_limit = configuration["limits"]["time_limit_s"]
         .as_f64()
         .unwrap_or(0.0);
@@ -378,9 +386,8 @@ pub fn build_system(
         ids,
         deadline: Arc::new(Deadline::new(time_limit)),
         workspace_dir: workspace_dir.to_path_buf(),
-        telemetry_dir: telemetry_dir.to_path_buf(),
+        data_dir: data_dir.to_path_buf(),
         environment_url: environment_url.to_string(),
-        commit: commit.to_string(),
         work_orders: Mutex::new(0),
         counts: Mutex::new(Counts::default()),
         _scratch: scratch,

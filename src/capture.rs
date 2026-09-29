@@ -11,10 +11,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tiny_http::{Header, Response, Server};
 
 use crate::errors::Result;
+use crate::events::ExchangeRecord;
 use crate::telemetry::StepContext;
 use crate::values::{now, sha256};
 
@@ -61,17 +62,19 @@ pub struct Exchange {
 }
 
 impl Exchange {
-    pub fn summary(&self) -> Value {
-        json!({
-            "n": self.n,
-            "work_order_id": self.work_order_id,
-            "method": self.method,
-            "path": self.path,
-            "status": self.status,
-            "content_type": self.content_type,
-            "response_chars": self.response_chars,
-            "duration_ms": self.duration_ms,
-        })
+    /// The exchange as the `exchange` event holds it: the request and the size of the reply.
+    pub fn record(&self, prompt_id: &str) -> ExchangeRecord {
+        ExchangeRecord {
+            prompt_id: prompt_id.to_string(),
+            n: self.n,
+            work_order_id: self.work_order_id.clone(),
+            method: self.method.clone(),
+            path: self.path.clone(),
+            status: self.status,
+            content_type: self.content_type.clone(),
+            response_chars: self.response_chars,
+            duration_ms: self.duration_ms,
+        }
     }
 }
 

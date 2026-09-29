@@ -93,15 +93,15 @@ fn a_message_with_no_report_is_one_agent_record() {
 }
 
 #[test]
-fn evidence_outside_the_work_order_directory_is_not_read() {
+fn evidence_outside_the_working_directory_is_not_read() {
     let dir = tempfile::tempdir().unwrap();
-    let order = dir.path().join("0001");
-    std::fs::create_dir(&order).unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
     std::fs::write(dir.path().join("secret.txt"), "not for the record").unwrap();
     let records = ingest()
         .run(
             &mut context(),
-            &[result(report_message("../secret.txt"), &order)],
+            &[result(report_message("../secret.txt"), &workspace)],
         )
         .unwrap();
     assert!(!records[1].content.contains("not for the record"));
@@ -174,7 +174,7 @@ fn the_structured_brief_puts_records_in_files_and_asks_for_the_report() {
         confidence: Some(0.8),
         reason: vec!["S-0001".into()],
         constraints: vec!["Do not guess.".into()],
-        directory: "/workspace/0002".into(),
+        brief_dir: "/var/lib/system/briefs/W-0002".into(),
     };
     let statement = Candidate {
         item_id: "S-0001".into(),
@@ -203,6 +203,11 @@ fn the_structured_brief_puts_records_in_files_and_asks_for_the_report() {
             "context/R-0004.txt".to_string(),
             "GET / → 200\n<b>kestrel</b>".to_string()
         )]
+    );
+    assert!(
+        brief
+            .text
+            .contains("`/var/lib/system/briefs/W-0002/context/R-0004.txt`")
     );
     assert!(brief.text.contains("The word is x."));
     assert!(brief.text.contains("Do not guess."));

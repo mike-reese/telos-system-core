@@ -367,7 +367,7 @@ impl Assemble for NullAssemble {
 pub const REPORT: &str = "## When you finish
 
 Save a raw copy of anything you observe that later work may need (a page, a reply, a file)
-under `evidence/` in this directory. End your final message with one JSON object and nothing
+under `evidence/` in your working directory. End your final message with one JSON object and nothing
 after it:
 
 {\"summary\": \"...\",
@@ -398,7 +398,8 @@ impl Assemble for StructuredAssemble {
             format!("# Work order {}", order.work_order_id),
             String::new(),
             format!(
-                "The environment is at {url}. Your working directory is this work order's directory."
+                "The environment is at {url}. Your working directory is the workspace; it holds \
+                 what earlier work left there."
             ),
             String::new(),
             render_order(order),
@@ -415,8 +416,13 @@ impl Assemble for StructuredAssemble {
             lines.extend([String::new(), "## Records".into(), String::new()]);
             for c in records {
                 let path = format!("context/{}.txt", c.item_id);
+                let full = std::path::Path::new(&order.brief_dir).join(&path);
                 let excerpt = short(&c.text.replace('\n', " "), self.max_inline_chars);
-                lines.push(format!("- {} {excerpt} (full text: `{path}`)", c.label));
+                lines.push(format!(
+                    "- {} {excerpt} (full text: `{}`)",
+                    c.label,
+                    full.display()
+                ));
                 files.push((path, c.text.clone()));
             }
         }

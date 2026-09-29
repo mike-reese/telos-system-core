@@ -1,7 +1,9 @@
 #!/bin/sh
-# The startup script. It runs once. It reads the five variables, writes the configuration file
-# read-only, and starts telos-system-core as the user `agent`. The process reads no variable:
-# the script gives it flags. `catalog` prints the catalog. Any other command runs as given.
+# The startup script. It runs once. It reads the two variables, writes the configuration file
+# read-only, and starts telos-system-core as the user `agent`, with a clear environment: the
+# process reads no variable, and nothing it starts inherits one of this script's. The script
+# gives it flags. Its records go to stdout. `catalog` prints the catalog. Any other command runs
+# as given.
 set -eu
 if [ "${1:-serve}" = catalog ]; then
   exec telos-system-core catalog
@@ -9,7 +11,7 @@ fi
 if [ "${1:-serve}" != serve ]; then
   exec "$@"
 fi
-: "${ARM_KEY:?}" "${SYSTEM_COMMIT:?}" "${SYSTEM_CONFIG:?}" "${TELEMETRY_DIR:?}" "${ENVIRONMENT_URL:?}"
+: "${SYSTEM_CONFIG:?}" "${ENVIRONMENT_URL:?}"
 mkdir -p /etc/system
 printf '%s' "$SYSTEM_CONFIG" > /etc/system/config.json
 chown root:root /etc/system/config.json
@@ -21,14 +23,13 @@ for login in /home/agent/.codex /home/agent/.claude; do
   fi
 done
 exec setpriv --reuid=agent --regid=agent --clear-groups \
-  env HOME=/home/agent PLAYWRIGHT_BROWSERS_PATH=/ms-playwright NODE_PATH=/usr/local/lib/node_modules \
+  env -i HOME=/home/agent PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright NODE_PATH=/usr/local/lib/node_modules \
   telos-system-core serve \
     --config /etc/system/config.json \
-    --telemetry-dir "$TELEMETRY_DIR" \
     --workspace-dir /workspace \
+    --data-dir /var/lib/system \
     --environment-url "$ENVIRONMENT_URL" \
-    --key "$ARM_KEY" \
-    --commit "$SYSTEM_COMMIT" \
     --host 127.0.0.1 \
     --port 8090 \
     --agent-sandbox container

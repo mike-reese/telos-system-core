@@ -53,7 +53,7 @@ fn every_standard_form_with_codex_posts_the_word_and_ends_done() {
             .iter()
             .any(|r| r["event"] == "exchange" && r["payload"]["method"] == "POST")
     );
-    let summary = prompt_summary(&views(&read_records(&running.telemetry).unwrap())[0]);
+    let summary = prompt_summary(&views(&read_records(&running.records_file).unwrap())[0]);
     assert!(
         summary["work_orders"][0]["environment_requests"]
             .as_u64()

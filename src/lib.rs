@@ -9,6 +9,7 @@ pub mod capture;
 pub mod composition;
 pub mod contract;
 pub mod errors;
+pub mod events;
 pub mod inspect;
 pub mod model;
 pub mod outer;

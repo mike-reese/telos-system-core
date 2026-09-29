@@ -27,6 +27,15 @@ fn signal_group(pid: u32, signal: i32) {
     }
 }
 
+/// A command for a child process. Its stdin and stdout are its own, never this process's: this
+/// process's stdout carries the records. A caller that reads the child's stdout sets it again.
+#[allow(clippy::disallowed_methods)]
+pub fn command(program: &str) -> Command {
+    let mut command = Command::new(program);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    command
+}
+
 /// Run `command` with `input` on stdin. Each line of stdout goes to `on_line` as it comes.
 pub fn run_streaming(
     mut command: Command,

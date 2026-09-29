@@ -65,14 +65,17 @@ Each step is one of two kinds.
 | `context_select` | G | Every candidate, no budget. | `model`: governing and supporting items, cut to the token budget. |
 | `context_assemble` | M | The goal only, and the environment's address. | `structured`: goal, done condition, constraints, Truth, records as files, capabilities, and the report format. |
 
-The agent is a control, `agent_harness`, the same for every configuration of a comparison:
-`none` (no agent runs; the brief is written to the work order's directory), `codex-cli`, or
-`claude-code`. The model calls of the learned steps use the same tool and model.
+The agent is a control, `agent_harness`: `none` (no agent runs; the brief is kept in the work
+order's brief directory), `codex-cli`, or `claude-code`. The model calls of the learned steps
+use the same tool and model. The agent works in the one workspace, the same for every work
+order; it gets the brief on stdin.
 
 ## What is kept, and where
 
-Dolt is the store. One database, `knowledge`, served by `dolt sql-server` inside the process's
-container. Every write is a Dolt commit, so every Truth revision can be read back.
+The system's state lives in its data directory (`--data-dir`, `/var/lib/system` in the image):
+its memory. Dolt is the store, under `store/`: one database, `knowledge`, served by
+`dolt sql-server` for the process. Every write is a Dolt commit, so every Truth revision can be
+read back. Each work order's brief, `BRIEF.md`, and its files are under `briefs/<work order>/`.
 
 | Table | Holds |
 | --- | --- |
@@ -81,11 +84,10 @@ container. Every write is a Dolt commit, so every Truth revision can be read bac
 | `statements` | The Truth. One row per version of a statement. `current` marks the current version. Nothing is deleted. |
 | `revisions` | One row per Truth revision: operations applied, rejected, and downgraded. |
 | `rejections` | Each rejected operation and why. |
-| `work_orders` | Each work order, its brief, and the brief's size. |
+| `work_orders` | Each work order: its goal, reason, done condition, action class, confidence, constraints, brief directory, brief, and the brief's size. A work order is data. |
 | `session_events` | Every raw event line of every agent session, in order. |
 
-When a prompt's loop ends, the database directory is copied into the telemetry directory as
-`knowledge/`, so it can be read after the container is gone.
+The data directory is the system's own. Whoever runs the process decides what to keep of it.
 
 ## The rules the mechanical steps keep
 
@@ -106,6 +108,15 @@ When a prompt's loop ends, the database directory is copied into the telemetry d
 
 ## Telemetry
 
+The records go to stdout, one JSON line each, and nothing else does: logs go to stderr, and
+every process the system starts gets its own stdout (`process::command`; `clippy.toml` refuses a
+print or a bare `Command::new`). The process does not know where its stdout goes. The
+vocabulary is types, in `events.rs`: the events and their payloads (`Event`), and the
+measurements (`Measure`), from which the catalog is made. `telemetry.schema.json` is the whole
+vocabulary as one document, and a test fails when it and the code differ, so a new name is a
+change to that file. Before each terminal the recorder writes the four core measurements:
+`total_tokens`, `input_tokens`, `output_tokens`, and `elapsed_s`.
+
 Every step writes one `step` record: the pass, the form, the duration, the model calls with
 their exact prompts, replies, and token counts, what the step read (ids and counts), and what
 it produced. The agent's session is recorded twice: raw, line by line, in `session_events`;
@@ -114,14 +125,16 @@ Each captured exchange is one `exchange` record. Measurements carry the running 
 tokens by step and in total, seconds by step, passes, work orders, Truth size, rejections,
 gate interventions, and the size of each brief.
 
-`telos-system-core inspect <telemetry dir>` reads that record back. It shows, for each pass, what
-each step read and produced and what it cost, and for each work order what the brief offered
-and what the agent actually read: brief files, other workspace files, the environment, and
-the web. Classification happens when the report is made; nothing classified is stored.
+`telos-system-core inspect <records file>` reads a file of those lines back. It shows, for each
+pass, what each step read and produced and what it cost, and for each work order what the brief
+offered and what the agent actually read: brief files, workspace files, the environment, the
+web, and other files. Classification happens when the report is made, under the rule
+`read-class:2`; nothing classified is stored.
 
 ## Limits of this version
 
 - The agent can bypass the proxy if it finds the environment's own address.
 - A private profile of the owner is not read yet.
-- Knowledge starts empty for each process. Snapshots are not built.
+- Knowledge starts empty for each process. Snapshots are not built. The store creates its
+  tables at start, so a later process cannot reopen an earlier data directory yet.
 - The learned steps are prompted frontier-model calls. None is trained.

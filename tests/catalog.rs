@@ -2,14 +2,19 @@
 
 mod common;
 
-use std::process::Command;
+use std::process::Stdio;
 
 use common::{BINARY, configuration};
 use serde_json::Value;
 use telos_system_core::contract;
+use telos_system_core::process::command;
 
 fn catalog() -> Value {
-    let output = Command::new(BINARY).arg("catalog").output().unwrap();
+    let output = command(BINARY)
+        .arg("catalog")
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
     assert!(output.status.success());
     serde_json::from_slice(&output.stdout).unwrap()
 }
@@ -61,27 +66,21 @@ fn start_with(config: &Value) -> (i32, String) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("config.json");
     std::fs::write(&path, config.to_string()).unwrap();
-    std::fs::create_dir(root.path().join("t")).unwrap();
     std::fs::create_dir(root.path().join("w")).unwrap();
-    let output = Command::new(BINARY)
+    let output = command(BINARY)
         .arg("serve")
         .arg("--config")
         .arg(&path)
-        .arg("--telemetry-dir")
-        .arg(root.path().join("t"))
         .arg("--workspace-dir")
         .arg(root.path().join("w"))
-        .args([
-            "--environment-url",
-            "http://127.0.0.1:9",
-            "--key",
-            "k",
-            "--commit",
-            "c",
-        ])
+        .arg("--data-dir")
+        .arg(root.path().join("d"))
+        .args(["--environment-url", "http://127.0.0.1:9"])
+        .stdout(Stdio::piped())
         .output()
         .unwrap();
-    assert!(!root.path().join("t/records.jsonl").exists());
+    // A configuration that does not build writes no record.
+    assert!(output.stdout.is_empty());
     (
         output.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&output.stderr).into_owned(),

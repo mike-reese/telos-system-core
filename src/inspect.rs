@@ -1,10 +1,10 @@
-//! `inspect`: what each step read, and what the agent read, from the records file.
+//! `inspect`: what each step read, and what the agent read, from a file of the records.
 //!
 //! The report follows the loop's own hierarchy: prompt, pass, step, work order, agent action, and
 //! the object the action read. For each step it shows the form, the time, the tokens, what the
 //! step read and what it produced. For each work order it shows what the brief offered and what
-//! the agent opened: brief files, other workspace files, the environment, the web, and system
-//! files.
+//! the agent opened: the brief's files (in the work order's brief directory), workspace files
+//! (in the directory the agent works in), the environment, the web, and other files.
 //!
 //! Classification happens here, when the report is made, under a named rule version; nothing
 //! classified is stored. Paths come from the commands the agent ran, so a read inside a script
@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-pub const RULE_VERSION: &str = "read-class:1";
+pub const RULE_VERSION: &str = "read-class:2";
 const READ_COMMANDS: &[&str] = &[
     "cat", "sed", "head", "tail", "less", "more", "rg", "grep", "ls", "wc", "awk", "bat", "jq",
     "file", "stat", "find", "tree", "diff", "sort", "uniq", "cut", "nl", "xxd", "od",
@@ -82,17 +82,19 @@ fn normal(base: &Path, reference: &str) -> PathBuf {
     PathBuf::from(format!("/{}", parts.join("/")))
 }
 
-pub fn classify_path(reference: &str, directory: &str) -> &'static str {
-    let base = normal(Path::new("/"), directory);
+/// The class of one path, by the rule `read-class:2`. A relative path is taken from
+/// `working_dir`, where the agent works. A path in `brief_dir`, the work order's brief
+/// directory, is `brief`; one in the working directory is `workspace`; any other is `system`.
+pub fn classify_path(reference: &str, working_dir: &str, brief_dir: &str) -> &'static str {
+    let base = normal(Path::new("/"), working_dir);
     let path = normal(&base, reference);
-    if path == base.join("BRIEF.md") || path.starts_with(base.join("context")) {
+    if !brief_dir.is_empty() && path.starts_with(normal(Path::new("/"), brief_dir)) {
         return "brief";
     }
-    match base.parent() {
-        Some(workspace) if path.starts_with(workspace) && workspace != Path::new("/") => {
-            "workspace"
-        }
-        _ => "system",
+    if base != Path::new("/") && path.starts_with(&base) {
+        "workspace"
+    } else {
+        "system"
     }
 }
 
@@ -107,8 +109,13 @@ pub fn classify_url(url: &str, local: &[String]) -> &'static str {
     }
 }
 
-/// The paths and addresses a shell command reads, by the rule `read-class:1`.
-pub fn reads_of_command(command: &str, directory: &str, local: &[String]) -> Vec<Read> {
+/// The paths and addresses a shell command reads, by the rule `read-class:2`.
+pub fn reads_of_command(
+    command: &str,
+    working_dir: &str,
+    brief_dir: &str,
+    local: &[String],
+) -> Vec<Read> {
     static SEGMENT: OnceLock<Regex> = OnceLock::new();
     static URL: OnceLock<Regex> = OnceLock::new();
     static ASSIGN: OnceLock<Regex> = OnceLock::new();
@@ -165,7 +172,7 @@ pub fn reads_of_command(command: &str, directory: &str, local: &[String]) -> Vec
                 found.push(Read {
                     kind: "path",
                     reference: operand.clone(),
-                    class: classify_path(operand, directory),
+                    class: classify_path(operand, working_dir, brief_dir),
                 });
             }
         }
@@ -173,13 +180,18 @@ pub fn reads_of_command(command: &str, directory: &str, local: &[String]) -> Vec
     found
 }
 
-pub fn reads_of_action(action: &Value, directory: &str, local: &[String]) -> Vec<Read> {
+pub fn reads_of_action(
+    action: &Value,
+    working_dir: &str,
+    brief_dir: &str,
+    local: &[String],
+) -> Vec<Read> {
     let tool = action["tool"].as_str().unwrap_or_default();
     let reference = action["reference"].as_str().unwrap_or_default().to_string();
     match tool {
-        "shell" | "Bash" => reads_of_command(&reference, directory, local),
+        "shell" | "Bash" => reads_of_command(&reference, working_dir, brief_dir, local),
         "Read" | "NotebookRead" | "Grep" | "Glob" => {
-            let class = classify_path(&reference, directory);
+            let class = classify_path(&reference, working_dir, brief_dir);
             vec![Read {
                 kind: "path",
                 reference,
@@ -213,8 +225,8 @@ pub fn reads_of_action(action: &Value, directory: &str, local: &[String]) -> Vec
     }
 }
 
-/// The records of a records file, or of the `records.jsonl` in a directory. A last line that
-/// is still being written is skipped.
+/// The records in a file of them, or in the `records.jsonl` of a directory. A last line that is
+/// still being written is skipped.
 pub fn read_records(path: &Path) -> std::io::Result<Vec<Value>> {
     let file = if path.is_dir() {
         path.join("records.jsonl")
@@ -243,7 +255,7 @@ pub struct OrderView {
 
 #[derive(Default)]
 pub struct PromptView {
-    pub prompt_key: String,
+    pub prompt_id: String,
     pub started: Value,
     pub ended: Value,
     pub steps: Vec<Value>,
@@ -255,14 +267,14 @@ pub fn views(records: &[Value]) -> Vec<PromptView> {
     let mut prompts: Vec<PromptView> = vec![];
     for record in records {
         let payload = &record["payload"];
-        let Some(key) = payload["prompt_key"].as_str() else {
+        let Some(key) = payload["prompt_id"].as_str() else {
             continue;
         };
-        let index = match prompts.iter().position(|p| p.prompt_key == key) {
+        let index = match prompts.iter().position(|p| p.prompt_id == key) {
             Some(index) => index,
             None => {
                 prompts.push(PromptView {
-                    prompt_key: key.into(),
+                    prompt_id: key.into(),
                     ..PromptView::default()
                 });
                 prompts.len() - 1
@@ -305,12 +317,15 @@ pub fn views(records: &[Value]) -> Vec<PromptView> {
 }
 
 pub fn order_summary(id: &str, order: &OrderView, local: &[String]) -> Value {
-    let directory = order.order["directory"].as_str().unwrap_or_default();
+    let working_dir = order.order["working_directory"]
+        .as_str()
+        .unwrap_or_default();
+    let brief_dir = order.order["brief_dir"].as_str().unwrap_or_default();
     let reads: Vec<Value> = order
         .actions
         .iter()
         .flat_map(|action| {
-            reads_of_action(action, directory, local).into_iter().map(move |r| {
+            reads_of_action(action, working_dir, brief_dir, local).into_iter().map(move |r| {
                 json!({"action": action["n"], "tool": action["tool"], "kind": r.kind, "reference": r.reference, "class": r.class})
             })
         })
@@ -328,7 +343,7 @@ pub fn order_summary(id: &str, order: &OrderView, local: &[String]) -> Value {
         .map(|r| {
             let reference = r["reference"].as_str().unwrap_or_default();
             reference
-                .strip_prefix(&format!("{directory}/"))
+                .strip_prefix(&format!("{brief_dir}/"))
                 .unwrap_or(reference)
                 .trim_start_matches("./")
                 .to_string()
@@ -406,7 +421,7 @@ pub fn prompt_summary(view: &PromptView) -> Value {
     .collect();
     json!({
         "rule_version": RULE_VERSION,
-        "prompt_key": view.prompt_key,
+        "prompt_id": view.prompt_id,
         "task": view.started["task"],
         "forms": view.started["forms"],
         "controls": view.started["controls"],
@@ -478,7 +493,7 @@ pub fn report(summary: &Value, show_reads: bool) -> String {
     let mut out = vec![
         format!(
             "Prompt {} · {} ({}) · {} passes · {} work orders",
-            text(&summary["prompt_key"]),
+            text(&summary["prompt_id"]),
             text(&ended["status"]),
             text(&ended["stop_reason"]),
             text(&ended["passes"]),
@@ -671,7 +686,8 @@ pub fn step_calls(view: &PromptView, pass: i64, step: &str) -> String {
     }
 }
 
-/// The `inspect` command.
+/// The `inspect` command. Its report is its output on stdout: it runs apart from `serve`.
+#[allow(clippy::disallowed_macros)]
 pub fn command(
     path: &Path,
     pass: Option<i64>,
