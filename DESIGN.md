@@ -82,7 +82,8 @@ candidates whole, and the brief holds each item whole.
 The system's state lives in its data directory (`--data-dir`, `/var/lib/system` in the image):
 its memory. Dolt is the store, under `store/`: one database, `knowledge`, served by
 `dolt sql-server` for the process. Every write is a Dolt commit, so every Truth revision can be
-read back. Each work order's brief, `BRIEF.md`, and its files are under `briefs/<work order>/`.
+read back. Each work order's brief, `BRIEF.md`, its files, and the copy of the agent's session
+file, `session.jsonl`, are under `briefs/<work order>/`.
 
 | Table | Holds |
 | --- | --- |
@@ -126,9 +127,12 @@ change to that file. Before each terminal the recorder writes the four core meas
 
 Every step writes one `step` record: the pass, the form, the duration, the model calls with
 their exact prompts, replies, and token counts, what the step read (ids and counts), and what
-it produced. The agent's session is recorded twice: raw, line by line, in `session_events`;
-and as one `agent_action` record per tool call, with the command, file, or address it used.
-Each captured exchange is one `exchange` record. Measurements carry the running totals:
+it produced. The agent's session is recorded three times: raw, line by line, in `session_events`;
+as one `agent_action` record per tool call, with the command, file, or address it used and the
+whole output of a command; and as the tool's own session file, copied beside the brief as
+`session.jsonl` when the tool ends, for any reason. The agent's token counts come from that
+file, so a session the time limit ended still reports what it spent. Each captured exchange is
+one `exchange` record. Measurements carry the running totals:
 tokens by step and in total, seconds by step, passes, work orders, Truth size, rejections,
 gate interventions, and the size of each brief.
 

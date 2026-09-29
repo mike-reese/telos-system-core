@@ -317,6 +317,7 @@ pub struct BriefRecord {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AgentActionRecord {
     pub prompt_id: String,
+    pub pass: i64,
     pub work_order_id: String,
     /// The count of actions of the process so far, this one included.
     pub n: u64,
@@ -339,6 +340,8 @@ pub struct AgentEnded {
     pub usage: Value,
     pub final_message: String,
     pub stderr_tail: String,
+    /// The copy of the tool's own session file beside the brief, when the tool kept one.
+    pub session_file: Option<String>,
 }
 
 /// A prompt's loop ended.

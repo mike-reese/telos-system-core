@@ -12,8 +12,9 @@ The process serves one front on `127.0.0.1:8090`. `POST /interface/submissions` 
 `{contract_version, task}` replies 201 with a receipt that names the prompt, and queues it. One
 worker runs the prompts in order. For each prompt the outer loop runs passes of twelve steps
 until it decides done, stops as blocked, reaches the time limit, or fails. A work order is a
-row of the store; its brief and the brief's files are kept in `briefs/<work order>/` of the data
-directory. The agent tool works in the one workspace, with the brief on stdin.
+row of the store; its brief, the brief's files, and the copy of the agent's session file are
+kept in `briefs/<work order>/` of the data directory. The agent tool works in the one
+workspace, with the brief on stdin.
 
 Every event goes to stdout, one JSON line each, and every line is checked against the
 contract's schemas before it is written: `ready` first, then one `step` record per step call,

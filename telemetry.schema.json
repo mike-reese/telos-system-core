@@ -395,6 +395,10 @@
           "prompt_id": {
             "type": "string"
           },
+          "pass": {
+            "type": "integer",
+            "format": "int64"
+          },
           "work_order_id": {
             "type": "string"
           },
@@ -425,17 +429,17 @@
             ],
             "format": "int64"
           },
-          "output_chars": {
+          "output": {
+            "description": "The whole output of a command.",
             "type": [
-              "integer",
+              "string",
               "null"
-            ],
-            "format": "uint",
-            "minimum": 0
+            ]
           }
         },
         "required": [
           "prompt_id",
+          "pass",
           "work_order_id",
           "n",
           "tool",
@@ -488,6 +492,13 @@
           },
           "stderr_tail": {
             "type": "string"
+          },
+          "session_file": {
+            "description": "The copy of the tool's own session file beside the brief, when the tool kept one.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

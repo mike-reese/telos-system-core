@@ -2,10 +2,12 @@
 //!
 //! The brief goes to the tool on stdin. Every line of the tool's event stream is handed on raw,
 //! and each tool call is also handed on as one normalized action: the tool, and the command,
-//! file, or address it used. The run ends when the tool exits or when the time is up.
+//! file, or address it used. The run ends when the tool exits or when the time is up. The tool's
+//! own session file is kept beside the brief, and its token counts come from that file, so a
+//! run the time limit ended still reports what it spent.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -45,7 +47,8 @@ pub struct Action {
     pub reference: String,
     pub status: Option<String>,
     pub exit_code: Option<i64>,
-    pub output_chars: Option<usize>,
+    /// The whole output of a command.
+    pub output: Option<String>,
 }
 
 impl Action {
@@ -56,7 +59,7 @@ impl Action {
             reference,
             status: None,
             exit_code: None,
-            output_chars: None,
+            output: None,
         }
     }
 }
@@ -71,6 +74,59 @@ pub struct AgentRun {
     /// `ended`, `time_limit`, `tool_error`, or `no_agent`.
     pub stop_reason: String,
     pub stderr_tail: String,
+    /// The copy of the tool's own session file beside the brief, when the tool kept one.
+    pub session_file: Option<String>,
+}
+
+/// The name of the session file's copy in the work order's own directory.
+pub const SESSION_FILE: &str = "session.jsonl";
+
+/// Where codex keeps its session files: `$CODEX_HOME/sessions`, or `~/.codex/sessions`.
+fn codex_sessions_dir() -> PathBuf {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".codex")
+        });
+    home.join("sessions")
+}
+
+/// The session file of one codex thread under `dir`: `rollout-<time>-<thread id>.jsonl`, in a
+/// directory by date.
+pub fn find_rollout(dir: &Path, thread_id: &str) -> Option<PathBuf> {
+    let suffix = format!("-{thread_id}.jsonl");
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&next) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(&suffix))
+            {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+/// The token counts of a codex session file: the running total of its last `token_count` event.
+/// The file grows as the session runs, so a session the time limit ended has one too.
+pub fn rollout_usage(text: &str) -> Option<Usage> {
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["type"] == "event_msg" && row["payload"]["type"] == "token_count")
+        .find_map(|row| {
+            let total = &row["payload"]["info"]["total_token_usage"];
+            total.is_object().then(|| codex_usage(total))
+        })
 }
 
 fn text_of(value: &Value) -> String {
@@ -93,13 +149,7 @@ pub fn codex_actions(event: &Value) -> Vec<Action> {
             let mut action = Action::new("shell", unwrap_shell(&text_of(&item["command"])));
             action.status = status;
             action.exit_code = item["exit_code"].as_i64();
-            action.output_chars = Some(
-                item["aggregated_output"]
-                    .as_str()
-                    .unwrap_or("")
-                    .chars()
-                    .count(),
-            );
+            action.output = item["aggregated_output"].as_str().map(str::to_string);
             vec![action]
         }
         "file_change" => item["changes"]
@@ -190,7 +240,7 @@ impl Agent {
         let mut command;
         if self.name == CODEX {
             command = process::command("codex");
-            command.args(["exec", "--json", "--ephemeral", "--skip-git-repo-check"]);
+            command.args(["exec", "--json", "--skip-git-repo-check"]);
             command.args(["--ignore-user-config", "-C"]).arg(directory);
             if self.sandbox == "container" {
                 command.arg("--dangerously-bypass-approvals-and-sandbox");
@@ -219,8 +269,9 @@ impl Agent {
     }
 
     /// Do one work order in `directory`, the workspace, with the brief on stdin. `scratch` is
-    /// the work order's own directory outside the workspace: the tool's last message is kept
-    /// there. `none` returns at once, with no model call.
+    /// the work order's own directory outside the workspace: the tool's last message is read
+    /// there, and the copy of its session file is kept there. `none` returns at once, with no
+    /// model call.
     pub fn run(
         &self,
         brief: &str,
@@ -243,6 +294,7 @@ impl Agent {
             ..AgentRun::default()
         };
         let limit = Duration::from_secs_f64(time_left.max(0.0));
+        let mut thread_id: Option<String> = None;
         let finished = run_streaming(
             self.command(directory, &last_message),
             brief,
@@ -253,6 +305,11 @@ impl Agent {
                     return;
                 };
                 let actions = if self.name == CODEX {
+                    if event["type"] == "thread.started"
+                        && let Some(id) = event["thread_id"].as_str()
+                    {
+                        thread_id = Some(id.to_string());
+                    }
                     if event["type"] == "turn.completed" {
                         run.usage.add(&codex_usage(&event["usage"]));
                     }
@@ -285,11 +342,24 @@ impl Agent {
                 run.stderr_tail = error.to_string();
             }
         }
-        if self.name == CODEX
-            && let Ok(message) = fs::read_to_string(&last_message)
-        {
-            run.final_message = message;
-            let _ = fs::remove_file(&last_message);
+        if self.name == CODEX {
+            if let Ok(message) = fs::read_to_string(&last_message) {
+                run.final_message = message;
+                let _ = fs::remove_file(&last_message);
+            }
+            if let Some(id) = &thread_id
+                && let Some(rollout) = find_rollout(&codex_sessions_dir(), id)
+            {
+                let kept = scratch.join(SESSION_FILE);
+                if fs::copy(&rollout, &kept).is_ok() {
+                    run.session_file = Some(kept.display().to_string());
+                }
+                if let Ok(text) = fs::read_to_string(&rollout)
+                    && let Some(usage) = rollout_usage(&text)
+                {
+                    run.usage = usage;
+                }
+            }
         }
         run
     }

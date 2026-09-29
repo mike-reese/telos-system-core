@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::{BINARY, Running, configuration, null_configuration};
 use serde_json::{Value, json};
-use telos_system_core::agent::{claude_actions, codex_actions};
+use telos_system_core::agent::{claude_actions, codex_actions, find_rollout, rollout_usage};
 use telos_system_core::inspect::reads_of_command;
 use telos_system_core::process::command;
 use telos_system_core::telemetry::STEPS;
@@ -123,8 +123,44 @@ fn a_codex_command_line_is_unwrapped_into_one_shell_action() {
         ("shell", "cat note.txt")
     );
     assert_eq!(
-        (actions[0].exit_code, actions[0].output_chars),
-        (Some(0), Some(6))
+        (actions[0].exit_code, actions[0].output.as_deref()),
+        (Some(0), Some("hello\n"))
+    );
+}
+
+#[test]
+fn the_session_file_of_a_codex_run_gives_its_token_counts_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let day = dir.path().join("2026/09/29");
+    std::fs::create_dir_all(&day).unwrap();
+    let thread = "01a0ee98-7be1-78e1-9c8a-5c396d8c3506";
+    let file = day.join(format!("rollout-2026-09-29T19-15-25-{thread}.jsonl"));
+    std::fs::write(
+        &file,
+        concat!(
+            r#"{"type":"session_meta","payload":{"id":"01a0ee98-7be1-78e1-9c8a-5c396d8c3506"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":40,"cache_write_input_tokens":0,"output_tokens":10,"reasoning_output_tokens":4,"total_tokens":110}}}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":250,"cached_input_tokens":90,"cache_write_input_tokens":0,"output_tokens":25,"reasoning_output_tokens":9,"total_tokens":275}}}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":null}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+    assert_eq!(find_rollout(dir.path(), thread), Some(file.clone()));
+    assert_eq!(find_rollout(dir.path(), "another-thread"), None);
+    let usage = rollout_usage(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(
+        (
+            usage.input_tokens,
+            usage.cached_input_tokens,
+            usage.output_tokens,
+            usage.reasoning_tokens,
+            usage.total_tokens()
+        ),
+        (250, 90, 25, 9, 275)
     );
 }
 

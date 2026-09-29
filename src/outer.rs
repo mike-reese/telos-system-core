@@ -311,6 +311,7 @@ fn work(
         let n = system.counts.lock().unwrap().add(Measure::AgentActions, 1);
         recorder.emit(Event::AgentAction(AgentActionRecord {
             prompt_id: run.prompt_id.clone(),
+            pass: run.pass,
             work_order_id: order.work_order_id.clone(),
             n,
             action: action.clone(),
@@ -349,6 +350,7 @@ fn work(
         usage: result.usage.to_json(),
         final_message: result.final_message.clone(),
         stderr_tail: result.stderr_tail.clone(),
+        session_file: result.session_file.clone(),
     }));
     if let Some(last) = state.orders.last_mut() {
         last.stop_reason = Some(result.stop_reason.clone());
