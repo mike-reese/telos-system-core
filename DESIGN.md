@@ -8,12 +8,14 @@ observed to do, comes back as new information. It is one Rust binary: each step 
 each form an implementation of it, and the composition root builds one form per step from the
 configuration.
 
-## Two loops
+## One system, two loops
 
-The **outer loop** is telos-system-core. It turns information into Truth and Truth into the next
-work order. The **inner loop** is an existing agent tool (codex-cli or claude-code) in a real
-workspace, with a shell, a browser, and the network. The agent acts on the environment itself,
-as it chooses. telos-system-core never acts on the environment.
+telos-system-core is one system with two loops. The **outer loop** turns information into Truth
+and Truth into the next work order. The **inner loop** is a component the system runs: an agent
+tool (codex-cli or claude-code) in a real workspace, with a shell, a browser, and the network.
+The system starts the agent with the brief, and the agent acts on the environment itself, as it
+chooses. The agent is not a separate party: what it does is the system's own work, recorded
+like every step. Only the agent acts on the environment; the outer loop never does.
 
 ```
 prompt │ work result │ captured exchanges
@@ -29,7 +31,7 @@ prompt │ work result │ captured exchanges
   → context_retrieve   candidate items for the work order
   → context_select     the items that govern the work, inside a budget
   → context_assemble   the brief the agent reads
-  → agent              the inner loop; its result goes back to ingest
+  → agent              the inner loop: the agent tool does the work order; its result goes back to ingest
 ```
 
 ## Steps, forms, and the configuration
@@ -130,6 +132,17 @@ pass, what each step read and produced and what it cost, and for each work order
 offered and what the agent actually read: brief files, workspace files, the environment, the
 web, and other files. Classification happens when the report is made, under the rule
 `read-class:2`; nothing classified is stored.
+
+The same report treats each pass as one line of thirteen stations, the twelve steps and the
+agent, and shows one row per station in loop order: the form that ran, its seconds and tokens,
+what it read and what it made as one count each, what it discarded (records not interpreted,
+items cut from the brief, operations rejected or downgraded, decisions the gate changed, model
+replies that failed the check), and, where the records show it, how much of its output the next
+station took: the brief files the agent opened, the retrieved items selected, the statements
+the work order cites, the operations the commit applied. Below each pass it names the station
+with the most seconds, the one with the most tokens, and the one with the most scrap for what
+it read. Every count comes from the step's own record; the report maps each form's keys and
+adds nothing to the records.
 
 ## Limits of this version
 

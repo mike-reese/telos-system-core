@@ -45,7 +45,7 @@ reads the prompt and nothing else, works once, and the loop ends.
 
 The controls: `agent_harness` is `none` (no agent runs; the brief is kept in the work order's
 brief directory), `codex-cli`, or `claude-code`. `model_id` names a model that tool reaches:
-`gpt-6-*` through codex-cli, `claude-*` through claude-code. `reasoning_effort` is `medium`,
+`gpt-*` through codex-cli, `claude-*` through claude-code. `reasoning_effort` is `medium`,
 `low`, or `high`. The model forms use the same tool and model as the agent; with `none`, no
 model form can be chosen. `limits.confidence_threshold` is the gate's threshold, and
 `limits.time_limit_s` bounds each prompt.
@@ -80,7 +80,7 @@ jq. The build compiles the binary against the contract's JSON schemas, from the 
 
 ```
 cargo run -- catalog                            # the system catalog, as JSON
-cargo run -- inspect <records file>            # what each step read, and what the agent read
+cargo run -- inspect <records file>            # each step's reads, the agent's reads, the station report
 cargo run -- inspect <file> --pass 2 --step decide  # one step's exact prompts and replies
 cargo run -- inspect <file> --reads             # every read of every agent action, classified
 cargo run -- inspect <file> --json              # the same report as JSON
@@ -90,6 +90,12 @@ cargo test --test live -- --ignored             # the live tests: real model cal
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
 scripts/complexity.sh                           # cyclomatic complexity of every function
 ```
+
+`inspect` reads the records back. For each pass it shows what each step read, produced, and
+cost, then the station report: the twelve steps and the agent as thirteen stations, each with
+its seconds, tokens, what it read and made, what it discarded, and what the next station took,
+and the station with the most of each. For each work order it shows what the brief offered and
+what the agent opened. `--json` gives the same report as JSON, with a `stations` array per pass.
 
 `scripts/complexity.sh` needs `rust-code-analysis-cli` (`cargo install rust-code-analysis-cli
 --locked`) and `jq`.

@@ -1,10 +1,18 @@
-//! `inspect`: what each step read, and what the agent read, from a file of the records.
+//! `inspect`: what each step read, what the agent read, and the station report, from a file of
+//! the records.
 //!
 //! The report follows the loop's own hierarchy: prompt, pass, step, work order, agent action, and
 //! the object the action read. For each step it shows the form, the time, the tokens, what the
 //! step read and what it produced. For each work order it shows what the brief offered and what
 //! the agent opened: the brief's files (in the work order's brief directory), workspace files
 //! (in the directory the agent works in), the environment, the web, and other files.
+//!
+//! The station report treats one pass as a line of thirteen stations: the twelve steps, then the
+//! agent. Each station's row holds its seconds and tokens, what it read and what it made as one
+//! count each, what it discarded, and, where the records show it, how much of its output the
+//! next station took. Below the rows the report names the station with the most seconds, the
+//! one with the most tokens, and the one with the most scrap for what it read. The counts come
+//! from the keys each form writes in its `read` and `produced`; `flow` holds that mapping.
 //!
 //! Classification happens here, when the report is made, under a named rule version; nothing
 //! classified is stored. Paths come from the commands the agent ran, so a read inside a script
@@ -392,19 +400,289 @@ pub fn order_summary(id: &str, order: &OrderView, local: &[String]) -> Value {
     })
 }
 
+/// One station of a pass: a step, or the agent. What it read and what it made, as one count
+/// each; what it discarded; and, where the records show it, how much of its output the next
+/// station took, as `(count, of)`.
+struct Station {
+    station: String,
+    form: String,
+    seconds: Option<f64>,
+    tokens: Option<u64>,
+    input: Option<u64>,
+    output: Option<u64>,
+    scrap: u64,
+    used: Option<(u64, u64)>,
+}
+
+impl Station {
+    fn to_json(&self) -> Value {
+        json!({
+            "station": self.station, "form": self.form, "seconds": self.seconds, "tokens": self.tokens,
+            "in": self.input, "out": self.output, "scrap": self.scrap,
+            "used": self.used.map(|(count, of)| json!({"count": count, "of": of})),
+        })
+    }
+}
+
+fn len(value: &Value) -> u64 {
+    value.as_array().map_or(0, |a| a.len() as u64)
+}
+
+fn count(value: &Value) -> u64 {
+    value.as_u64().unwrap_or(0)
+}
+
+fn round3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
+}
+
+/// What one step read and made, as one count each, and what it discarded, from the keys its
+/// form writes in `read` and `produced`: ids in a list are counted, an integer count is taken
+/// as it is. The two forms of each step write the same keys; the model forms add some.
+///
+/// | step | in | out | scrap |
+/// | --- | --- | --- | --- |
+/// | capture | none: `read` holds only addresses | `exchanges` | none |
+/// | ingest | `inputs` | `record_ids` | none |
+/// | interpret | `record_ids` + `not_interpreted` (model) | `component_ids` | `not_interpreted` (model) |
+/// | retain | `record_ids` + `component_ids` | `kept` | none |
+/// | truth_evidence | `component_ids` + `statement_ids` | `statement_ids` | none |
+/// | truth_judgment | `component_ids` + `statement_ids` | `operations` | none |
+/// | truth_commit | `operations` (the `component_ids` are the support it looked up) | `applied` | `rejected` + `downgraded` |
+/// | decide | `statement_ids` + `orders` | one decision (`route`) | none |
+/// | confidence_gate | one decision (`route`) | one decision (`route`) | `changed` (1 when true) |
+/// | context_retrieve | `statement_ids` + `record_ids` | `item_ids` | none |
+/// | context_select | `item_ids` | `governing` + `supporting` | `excluded` |
+/// | context_assemble | `item_ids` | `items` | none |
+///
+/// Every step adds to its scrap each model call whose reply failed: a `calls` entry with an
+/// `error`. A null form makes no call, so that is zero for it.
+fn flow(step: &Value) -> (Option<u64>, Option<u64>, u64) {
+    let (read, made) = (&step["read"], &step["produced"]);
+    let failed = step["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|call| !call["error"].is_null())
+        .count() as u64;
+    let one = |value: &Value| Some(u64::from(value["route"].is_string()));
+    let (input, output, scrap) = match step["step"].as_str().unwrap_or_default() {
+        "capture" => (None, Some(count(&made["exchanges"])), 0),
+        "ingest" => (
+            Some(len(&read["inputs"])),
+            Some(len(&made["record_ids"])),
+            0,
+        ),
+        "interpret" => (
+            Some(len(&read["record_ids"]) + len(&read["not_interpreted"])),
+            Some(len(&made["component_ids"])),
+            len(&read["not_interpreted"]),
+        ),
+        "retain" => (
+            Some(len(&read["record_ids"]) + len(&read["component_ids"])),
+            Some(count(&made["kept"])),
+            0,
+        ),
+        "truth_evidence" => (
+            Some(len(&read["component_ids"]) + len(&read["statement_ids"])),
+            Some(len(&made["statement_ids"])),
+            0,
+        ),
+        "truth_judgment" => (
+            Some(len(&read["component_ids"]) + len(&read["statement_ids"])),
+            Some(count(&made["operations"])),
+            0,
+        ),
+        "truth_commit" => (
+            Some(count(&read["operations"])),
+            Some(len(&made["applied"])),
+            len(&made["rejected"]) + count(&made["downgraded"]),
+        ),
+        "decide" => (
+            Some(len(&read["statement_ids"]) + count(&read["orders"])),
+            one(made),
+            0,
+        ),
+        "confidence_gate" => (one(read), one(made), u64::from(made["changed"] == true)),
+        "context_retrieve" => (
+            Some(len(&read["statement_ids"]) + len(&read["record_ids"])),
+            Some(len(&made["item_ids"])),
+            0,
+        ),
+        "context_select" => (
+            Some(len(&read["item_ids"])),
+            Some(len(&made["governing"]) + len(&made["supporting"])),
+            len(&made["excluded"]),
+        ),
+        "context_assemble" => (Some(len(&read["item_ids"])), Some(len(&made["items"])), 0),
+        _ => (None, None, 0),
+    };
+    (input, output, scrap + failed)
+}
+
+/// How much of one station's output the next station took, where the records show it:
+/// context_assemble, the brief files the agent opened out of the files offered;
+/// context_retrieve, the items context_select selected out of the items retrieved; decide, the
+/// statements the work order cites out of the current statements; truth_judgment, the
+/// operations truth_commit applied out of the operations proposed. None otherwise, and None
+/// when the output was empty.
+fn used(name: &str, steps: &[&Value], order: Option<(&OrderView, &Value)>) -> Option<(u64, u64)> {
+    let step = |name: &str| steps.iter().find(|s| s["step"] == name);
+    let of = |count: u64, of: u64| (of > 0).then_some((count, of));
+    match name {
+        "truth_judgment" => of(
+            len(&step("truth_commit")?["produced"]["applied"]),
+            count(&step("truth_judgment")?["produced"]["operations"]),
+        ),
+        "decide" => {
+            let (view, _) = order?;
+            of(
+                len(&view.order["reason"]),
+                len(&step("decide")?["read"]["statement_ids"]),
+            )
+        }
+        "context_retrieve" => {
+            let selected = &step("context_select")?["produced"];
+            of(
+                len(&selected["governing"]) + len(&selected["supporting"]),
+                len(&step("context_retrieve")?["produced"]["item_ids"]),
+            )
+        }
+        "context_assemble" => {
+            let (view, summary) = order?;
+            of(
+                len(&summary["brief_files_opened"]),
+                len(&view.brief["files"]),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// The stations of one pass, in loop order, the agent last. `order` is the work order the pass
+/// issued, with its summary, when it issued one: then the agent ran.
+fn stations(steps: &[&Value], order: Option<(&OrderView, &Value)>) -> Vec<Station> {
+    let mut stations: Vec<Station> = steps
+        .iter()
+        .map(|step| {
+            let (input, output, scrap) = flow(step);
+            let name = text(&step["step"]);
+            Station {
+                used: used(&name, steps, order),
+                station: name,
+                form: text(&step["form"]),
+                seconds: step["duration_ms"].as_f64().map(|ms| ms / 1000.0),
+                tokens: step["usage"]["total_tokens"].as_u64(),
+                input,
+                output,
+                scrap,
+            }
+        })
+        .collect();
+    if let Some((view, _)) = order {
+        let ended = &view.ended;
+        stations.push(Station {
+            station: "agent".into(),
+            form: text(&ended["agent"]),
+            seconds: ended["duration_ms"].as_f64().map(|ms| ms / 1000.0),
+            tokens: ended["usage"]["total_tokens"].as_u64(),
+            input: view
+                .brief
+                .is_object()
+                .then(|| len(&view.brief["items"]) + len(&view.brief["files"])),
+            output: ended["actions"].as_u64(),
+            scrap: 0,
+            used: None,
+        });
+    }
+    stations
+}
+
+/// The station with the largest value, and that value's share of the pass's total. None when
+/// the total is zero. The first station in loop order wins a tie.
+fn most(stations: &[Station], value: impl Fn(&Station) -> f64) -> Option<(&Station, f64)> {
+    let total: f64 = stations.iter().map(&value).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let mut top = stations.first()?;
+    for station in stations {
+        if value(station) > value(top) {
+            top = station;
+        }
+    }
+    Some((top, round3(value(top) / total)))
+}
+
+/// The station with the highest scrap relative to what it read. None when every scrap is zero.
+/// A station whose `in` is unknown or zero ranks below any station with a share; then the
+/// larger scrap wins, and the first in loop order wins a tie.
+fn most_scrap(stations: &[Station]) -> Option<Value> {
+    let share = |s: &Station| {
+        s.input
+            .filter(|i| *i > 0)
+            .map(|i| s.scrap as f64 / i as f64)
+    };
+    let mut top: Option<&Station> = None;
+    for station in stations.iter().filter(|s| s.scrap > 0) {
+        if top.is_none_or(|t| (share(station), station.scrap) > (share(t), t.scrap)) {
+            top = Some(station);
+        }
+    }
+    top.map(|s| json!({"station": s.station, "value": s.scrap, "share": share(s).map(round3)}))
+}
+
+/// The station report of one pass: one row per station, and the three that stand out.
+fn pass_line(steps: &[&Value], order: Option<(&OrderView, &Value)>) -> Value {
+    let stations = stations(steps, order);
+    let seconds = most(&stations, |s| s.seconds.unwrap_or(0.0))
+        .map(|(s, share)| json!({"station": s.station, "value": s.seconds, "share": share}));
+    let tokens = most(&stations, |s| s.tokens.unwrap_or(0) as f64)
+        .map(|(s, share)| json!({"station": s.station, "value": s.tokens, "share": share}));
+    json!({
+        "stations": stations.iter().map(Station::to_json).collect::<Vec<_>>(),
+        "most_seconds": seconds,
+        "most_tokens": tokens,
+        "most_scrap": most_scrap(&stations),
+    })
+}
+
 pub fn prompt_summary(view: &PromptView) -> Value {
     let local: Vec<String> = ["environment_url", "agent_url"]
         .iter()
         .filter_map(|k| view.started[*k].as_str().map(str::to_string))
         .collect();
-    let mut passes: BTreeMap<i64, Vec<Value>> = BTreeMap::new();
+    let orders: Vec<Value> = view
+        .orders
+        .iter()
+        .map(|(id, order)| order_summary(id, order, &local))
+        .collect();
+    let mut passes: BTreeMap<i64, Vec<&Value>> = BTreeMap::new();
     for step in &view.steps {
-        passes.entry(step["pass"].as_i64().unwrap_or(0)).or_default().push(json!({
+        passes
+            .entry(step["pass"].as_i64().unwrap_or(0))
+            .or_default()
+            .push(step);
+    }
+    let steps_of = |steps: &[&Value]| -> Vec<Value> {
+        steps.iter().map(|step| json!({
             "step": step["step"], "form": step["form"], "duration_ms": step["duration_ms"],
             "tokens": step["usage"]["total_tokens"], "calls": step["calls"].as_array().map_or(0, Vec::len),
             "read": step["read"], "produced": step["produced"], "error": step["error"],
-        }));
-    }
+        })).collect()
+    };
+    let line: Map<String, Value> = passes
+        .iter()
+        .map(|(n, steps)| {
+            let order = view
+                .orders
+                .iter()
+                .zip(&orders)
+                .find(|((_, order), _)| order.order["pass"].as_i64() == Some(*n))
+                .map(|((_, order), summary)| (order, summary));
+            (n.to_string(), pass_line(steps, order))
+        })
+        .collect();
     let ended: Map<String, Value> = [
         "status",
         "stop_reason",
@@ -426,8 +704,9 @@ pub fn prompt_summary(view: &PromptView) -> Value {
         "forms": view.started["forms"],
         "controls": view.started["controls"],
         "ended": ended,
-        "passes": passes.into_iter().map(|(n, steps)| (n.to_string(), json!(steps))).collect::<Map<_, _>>(),
-        "work_orders": view.orders.iter().map(|(id, order)| order_summary(id, order, &local)).collect::<Vec<_>>(),
+        "passes": passes.iter().map(|(n, steps)| (n.to_string(), json!(steps_of(steps)))).collect::<Map<_, _>>(),
+        "line": line,
+        "work_orders": orders,
     })
 }
 
@@ -483,6 +762,67 @@ fn thousands(value: &Value) -> String {
             out.push(',');
         }
         out.push(c);
+    }
+    out
+}
+
+fn percent(value: &Value) -> String {
+    value
+        .as_f64()
+        .map_or("-".into(), |v| format!("{:.0}%", v * 100.0))
+}
+
+/// The station table of one pass, and the three stations that stand out.
+fn station_lines(line: &Value) -> Vec<String> {
+    let mut out = vec![format!(
+        "  {:<17} {:<11} {:>7} {:>9} {:>5} {:>5} {:>5}  used",
+        "station", "form", "s", "tokens", "in", "out", "scrap"
+    )];
+    for s in line["stations"].as_array().into_iter().flatten() {
+        let seconds = s["seconds"]
+            .as_f64()
+            .map_or("-".into(), |v| format!("{v:.2}"));
+        let used = match (s["used"]["count"].as_u64(), s["used"]["of"].as_u64()) {
+            (Some(count), Some(of)) => format!("{count}/{of}"),
+            _ => "-".into(),
+        };
+        out.push(format!(
+            "  {:<17} {:<11} {seconds:>7} {:>9} {:>5} {:>5} {:>5}  {used}",
+            text(&s["station"]),
+            text(&s["form"]),
+            thousands(&s["tokens"]),
+            text(&s["in"]),
+            text(&s["out"]),
+            text(&s["scrap"])
+        ));
+    }
+    if let Some(m) = line["most_seconds"].as_object() {
+        out.push(format!(
+            "  most seconds: {} {:.2} s ({} of the pass)",
+            text(&m["station"]),
+            m["value"].as_f64().unwrap_or(0.0),
+            percent(&m["share"])
+        ));
+    }
+    if let Some(m) = line["most_tokens"].as_object() {
+        out.push(format!(
+            "  most tokens: {} {} ({} of the pass)",
+            text(&m["station"]),
+            thousands(&m["value"]),
+            percent(&m["share"])
+        ));
+    }
+    if let Some(m) = line["most_scrap"].as_object() {
+        let share = if m["share"].is_null() {
+            String::new()
+        } else {
+            format!(" ({} of what it read)", percent(&m["share"]))
+        };
+        out.push(format!(
+            "  most scrap: {} {}{share}",
+            text(&m["station"]),
+            text(&m["value"])
+        ));
     }
     out
 }
@@ -553,6 +893,8 @@ pub fn report(summary: &Value, show_reads: bool) -> String {
                 line(&s["produced"])
             ));
         }
+        out.push(String::new());
+        out.extend(station_lines(&summary["line"][n]));
     }
     for order in summary["work_orders"].as_array().into_iter().flatten() {
         let agent = &order["agent"];

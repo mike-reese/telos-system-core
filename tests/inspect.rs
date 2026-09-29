@@ -1,17 +1,21 @@
-//! The inspect tool: the report of a real run, and the classification of reads.
+//! The inspect tool: the report of a real run, the station report, and the classification of
+//! reads.
 
 mod common;
 
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use common::{BINARY, Running, null_configuration};
-use serde_json::json;
+use common::{BINARY, Running, configuration, null_configuration};
+use serde_json::{Value, json};
 use telos_system_core::agent::{claude_actions, codex_actions};
 use telos_system_core::inspect::reads_of_command;
 use telos_system_core::process::command;
+use telos_system_core::telemetry::STEPS;
 
 const TASK: &str = "Find the word on the page and post it.";
+const WAIT: Duration = Duration::from_secs(60);
 
 fn inspect(args: &[&str]) -> String {
     let output = command(BINARY)
@@ -26,6 +30,35 @@ fn inspect(args: &[&str]) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// The JSON summary of the one prompt in `records`.
+fn summary(records: &Path) -> Value {
+    let report: Value =
+        serde_json::from_str(&inspect(&[records.to_str().unwrap(), "--json"])).unwrap();
+    report[0].clone()
+}
+
+/// One station's row of one pass of the station report.
+fn station<'a>(summary: &'a Value, pass: &str, name: &str) -> &'a Value {
+    summary["line"][pass]["stations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["station"] == name)
+        .unwrap_or_else(|| panic!("no station {name} in pass {pass}"))
+}
+
+/// A null run with the `threshold` gate: the null decide says done after one work order, the
+/// gate refuses done with no accepted statement, and the loop ends blocked after the refusals.
+fn threshold_gate() -> Value {
+    configuration(
+        &[("confidence_gate", "threshold")],
+        "none",
+        "gpt-6-sol",
+        "medium",
+        120.0,
+    )
 }
 
 #[test]
@@ -104,4 +137,129 @@ fn a_claude_tool_use_names_the_file_it_read() {
         (actions[0].tool.as_str(), actions[0].reference.as_str()),
         ("Read", "/workspace/notes.md")
     );
+}
+
+#[test]
+fn the_station_report_lists_the_twelve_steps_then_the_agent_with_seconds_and_tokens() {
+    let mut running = Running::start(&null_configuration(), "http://127.0.0.1:9", "local");
+    running.run(TASK, WAIT);
+    let stations = summary(&running.records_file)["line"]["1"]["stations"].clone();
+    let names: Vec<&str> = stations
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["station"].as_str().unwrap())
+        .collect();
+    let expected: Vec<&str> = STEPS.iter().copied().chain(["agent"]).collect();
+    assert_eq!(names, expected);
+    for s in stations.as_array().unwrap() {
+        assert!(s["seconds"].is_number() && s["tokens"].is_number(), "{s}");
+    }
+}
+
+#[test]
+fn in_and_out_count_what_a_station_read_and_made() {
+    let mut running = Running::start(&null_configuration(), "http://127.0.0.1:9", "local");
+    running.run(TASK, WAIT);
+    let summary = summary(&running.records_file);
+    // Pass 1: the prompt is the one input; it becomes one record, one part, one operation, one
+    // applied statement. No agent ran: the brief offered nothing, and nothing was done.
+    let ingest = station(&summary, "1", "ingest");
+    assert_eq!(
+        (&ingest["in"], &ingest["out"], &ingest["scrap"]),
+        (&json!(1), &json!(1), &json!(0))
+    );
+    let commit = station(&summary, "1", "truth_commit");
+    assert_eq!(
+        (&commit["in"], &commit["out"], &commit["scrap"]),
+        (&json!(1), &json!(1), &json!(0))
+    );
+    let agent = station(&summary, "1", "agent");
+    assert_eq!(
+        (&agent["form"], &agent["in"], &agent["out"]),
+        (&json!("none"), &json!(0), &json!(0))
+    );
+}
+
+#[test]
+fn used_counts_what_the_next_station_took_of_a_stations_output() {
+    let mut running = Running::start(&null_configuration(), "http://127.0.0.1:9", "local");
+    running.run(TASK, WAIT);
+    let summary = summary(&running.records_file);
+    // Pass 1: the null select keeps the one retrieved item; the commit applies the one proposed
+    // operation; the null decision cites none of the one current statement; the null brief
+    // offers no file, so nothing shows what the agent opened.
+    assert_eq!(
+        station(&summary, "1", "context_retrieve")["used"],
+        json!({"count": 1, "of": 1})
+    );
+    assert_eq!(
+        station(&summary, "1", "truth_judgment")["used"],
+        json!({"count": 1, "of": 1})
+    );
+    assert_eq!(
+        station(&summary, "1", "decide")["used"],
+        json!({"count": 0, "of": 1})
+    );
+    assert!(station(&summary, "1", "context_assemble")["used"].is_null());
+    assert!(station(&summary, "1", "ingest")["used"].is_null());
+}
+
+#[test]
+fn the_most_lines_name_the_station_that_stands_out_in_the_pass() {
+    let mut running = Running::start(&threshold_gate(), "http://127.0.0.1:9", "local");
+    running.run(TASK, WAIT);
+    let summary = summary(&running.records_file);
+    // Pass 2: the gate refuses the null decision's "done", the one scrap of the pass.
+    let pass = &summary["line"]["2"];
+    assert_eq!(
+        pass["most_scrap"],
+        json!({"station": "confidence_gate", "value": 1, "share": 1.0})
+    );
+    let seconds = &pass["most_seconds"];
+    assert!(STEPS.contains(&seconds["station"].as_str().unwrap()) || seconds["station"] == "agent");
+    let share = seconds["share"].as_f64().unwrap();
+    assert!(share > 0.0 && share <= 1.0, "{share}");
+    assert!(pass["most_tokens"].is_null(), "no model call, so no tokens");
+    let report = inspect(&[running.records_file.to_str().unwrap()]);
+    assert!(report.contains("most scrap: confidence_gate 1 (100% of what it read)"));
+    assert!(report.contains("most seconds: "));
+}
+
+#[test]
+fn the_station_table_follows_each_pass_summary_in_the_text_report() {
+    let mut running = Running::start(&null_configuration(), "http://127.0.0.1:9", "local");
+    running.run(TASK, WAIT);
+    let report = inspect(&[running.records_file.to_str().unwrap()]);
+    let pass_1 = report.find("Pass 1").unwrap();
+    let pass_2 = report.find("Pass 2").unwrap();
+    let first = &report[pass_1..pass_2];
+    let steps = first.find("  step ").unwrap();
+    let stations = first.find("  station ").unwrap();
+    let most = first.find("  most seconds: ").unwrap();
+    assert!(steps < stations && stations < most);
+    assert!(first[stations..].contains("\n  agent "));
+}
+
+#[test]
+fn the_json_report_has_a_stations_array_per_pass_with_the_three_most() {
+    let mut running = Running::start(&null_configuration(), "http://127.0.0.1:9", "local");
+    running.run(TASK, WAIT);
+    let summary = summary(&running.records_file);
+    let passes: Vec<&String> = summary["passes"].as_object().unwrap().keys().collect();
+    let lines: Vec<&String> = summary["line"].as_object().unwrap().keys().collect();
+    assert_eq!(lines, passes);
+    let fields = [
+        "form", "in", "out", "scrap", "seconds", "station", "tokens", "used",
+    ];
+    for (_, pass) in summary["line"].as_object().unwrap() {
+        for key in ["stations", "most_seconds", "most_tokens", "most_scrap"] {
+            assert!(pass.get(key).is_some(), "{key}");
+        }
+        for s in pass["stations"].as_array().unwrap() {
+            let mut keys: Vec<&String> = s.as_object().unwrap().keys().collect();
+            keys.sort();
+            assert_eq!(keys, fields);
+        }
+    }
 }

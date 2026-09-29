@@ -312,6 +312,7 @@ pub const CONTROLS: &[(&str, &[(&str, &str)])] = &[
         "model_id",
         &[
             ("gpt-6-sol", "A model reached through codex-cli."),
+            ("gpt-6.1-sol", "A model reached through codex-cli."),
             ("gpt-6-astra", "A model reached through codex-cli."),
             ("gpt-6-luna", "A model reached through codex-cli."),
             ("claude-opus-5-5", "A model reached through claude-code."),
