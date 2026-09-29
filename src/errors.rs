@@ -6,7 +6,7 @@ use std::fmt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     Completed,
-    Stopped,
+    Truncated,
     Failed,
 }
 
@@ -14,7 +14,7 @@ impl Status {
     pub fn as_str(self) -> &'static str {
         match self {
             Status::Completed => "completed",
-            Status::Stopped => "stopped",
+            Status::Truncated => "truncated",
             Status::Failed => "failed",
         }
     }
@@ -37,10 +37,10 @@ impl LoopEnd {
         }
     }
 
-    /// A limit or a rule ended the loop before the goal was met.
-    pub fn stopped(reason: &str, detail: impl Into<String>) -> Self {
+    /// A bound ended the loop before the goal was met: a time limit, a rule, a stop.
+    pub fn truncated(reason: &str, detail: impl Into<String>) -> Self {
         Self {
-            status: Status::Stopped,
+            status: Status::Truncated,
             stop_reason: reason.into(),
             detail: detail.into(),
         }

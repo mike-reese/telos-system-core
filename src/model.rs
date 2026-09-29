@@ -244,7 +244,8 @@ impl ModelClient {
         };
         if finished.timed_out {
             call.error = Some("time limit".into());
-            let end = LoopEnd::stopped("time_limit", "a model call passed the time that was left");
+            let end =
+                LoopEnd::truncated("time_limit", "a model call passed the time that was left");
             return Err(Box::new((call, end)));
         }
         if self.agent_harness == CODEX {

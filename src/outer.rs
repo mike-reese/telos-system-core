@@ -190,7 +190,7 @@ fn one_pass(
     };
     match checked.route.as_str() {
         "done" => return Err(LoopEnd::completed("done", reason())),
-        "blocked" => return Err(LoopEnd::stopped("blocked", reason())),
+        "blocked" => return Err(LoopEnd::truncated("blocked", reason())),
         _ => {}
     }
     let order = issue(system, state, run, &checked)?;
@@ -361,7 +361,7 @@ fn work(
             ));
         }
         "time_limit" => {
-            return Err(LoopEnd::stopped(
+            return Err(LoopEnd::truncated(
                 "time_limit",
                 "the time limit passed while the agent worked",
             ));

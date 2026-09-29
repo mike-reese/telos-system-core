@@ -163,7 +163,7 @@ fn every_event_is_one_of_the_vocabulary() {
 fn the_time_limit_stops_the_loop() {
     let config = configuration(&[], "none", "gpt-6-sol", "medium", 0.001);
     let records = Running::start(&config, "http://127.0.0.1:9", "local").run(TASK, WAIT);
-    assert_eq!(terminal(&records)["status"], "stopped");
+    assert_eq!(terminal(&records)["status"], "truncated");
     assert_eq!(terminal(&records)["detail"]["stop_reason"], "time_limit");
 }
 

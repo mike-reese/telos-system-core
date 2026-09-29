@@ -64,7 +64,7 @@ impl Deadline {
     pub fn check(&self) -> Result<f64> {
         let left = self.left();
         if left <= 0.0 {
-            return Err(LoopEnd::stopped(
+            return Err(LoopEnd::truncated(
                 "time_limit",
                 format!("limits.time_limit_s = {}", self.time_limit_s),
             ));
