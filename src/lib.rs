@@ -19,4 +19,5 @@ pub mod server;
 pub mod steps;
 pub mod store;
 pub mod telemetry;
+pub mod tools;
 pub mod values;

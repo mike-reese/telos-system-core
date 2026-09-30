@@ -9,10 +9,39 @@ use std::time::Duration;
 
 use common::{Environment, Running, configuration, standard_forms, steps, terminal};
 use serde_json::json;
+use telos_system_core::agent::{Action, Agent};
 use telos_system_core::inspect::{prompt_summary, read_records, views};
-use telos_system_core::model::{CLAUDE, ModelClient};
+use telos_system_core::model::ModelClient;
 use telos_system_core::steps::decide::{check_decision, decide_prompt};
 use telos_system_core::telemetry::MODEL_STEPS;
+use telos_system_core::tools::{AgentTool, ClaudeCode, CodexCli, Settings};
+
+fn settings(model_id: &str) -> Settings {
+    Settings {
+        model_id: model_id.into(),
+        reasoning_effort: "low".into(),
+        sandbox: "local".into(),
+    }
+}
+
+/// A work order that runs a command longer than the time left: the time limit ends it after
+/// the tool's first response.
+fn ended_by_the_time_limit(
+    tool: Arc<dyn AgentTool>,
+    model_id: &str,
+) -> telos_system_core::agent::AgentRun {
+    let workspace = tempfile::tempdir().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let agent = Agent::new(Some(tool), settings(model_id));
+    agent.run(
+        "Run the shell command `python3 -c 'import time; time.sleep(300)'` in this directory, in the foreground, not in the background, and wait for it to finish. Then reply with the word done.",
+        workspace.path(),
+        scratch.path(),
+        45.0,
+        &mut |_| {},
+        &mut |_: &Action| {},
+    )
+}
 
 const TASK: &str = "The environment shows a word. Post that word to it as it asks. The task is done when \
 the environment replies that the word is correct.";
@@ -67,11 +96,9 @@ fn every_standard_form_with_codex_posts_the_word_and_ends_done() {
 fn a_claude_code_reply_passes_the_decision_check_through_the_real_cli() {
     let scratch = tempfile::tempdir().unwrap();
     let client = Arc::new(ModelClient {
-        agent_harness: CLAUDE.into(),
-        model_id: "claude-sonnet-5".into(),
-        reasoning_effort: "low".into(),
+        tool: Some(Arc::new(ClaudeCode)),
+        settings: settings("claude-sonnet-5"),
         scratch_root: scratch.path().to_path_buf(),
-        sandbox: "local".into(),
     });
     let prompt = decide_prompt(
         "Post the word shown by the page.",
@@ -93,4 +120,20 @@ fn a_claude_code_reply_passes_the_decision_check_through_the_real_cli() {
     let last = calls.last().unwrap();
     assert!(last.error.is_none());
     assert!(last.usage.total_tokens() > 0);
+}
+
+#[test]
+#[ignore = "calls a model through the logged-in claude-code"]
+fn a_claude_code_work_order_the_time_limit_ended_reports_its_tokens() {
+    let run = ended_by_the_time_limit(Arc::new(ClaudeCode), "claude-sonnet-5");
+    assert_eq!(run.stop_reason, "time_limit", "{run:?}");
+    assert!(run.usage.output_tokens > 0, "{:?}", run.usage);
+}
+
+#[test]
+#[ignore = "calls a model through the logged-in codex-cli"]
+fn a_codex_work_order_the_time_limit_ended_reports_its_tokens() {
+    let run = ended_by_the_time_limit(Arc::new(CodexCli), "gpt-6-luna");
+    assert_eq!(run.stop_reason, "time_limit", "{run:?}");
+    assert!(run.usage.output_tokens > 0, "{:?}", run.usage);
 }

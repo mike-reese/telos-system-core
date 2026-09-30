@@ -12,7 +12,7 @@ use crate::capture::{Capture, CaptureProxy, NoCapture};
 use crate::contract;
 use crate::errors::{BuildError, LoopEnd, Result};
 use crate::events::Measure;
-use crate::model::{ModelClient, NO_AGENT};
+use crate::model::ModelClient;
 use crate::registry::{CONTROLS, FormSpec, SLOTS, slot, tool_of_model};
 use crate::steps::context::{
     ModelRetrieve, ModelSelect, NullAssemble, NullRetrieve, NullSelect, StructuredAssemble,
@@ -28,6 +28,7 @@ use crate::steps::{
 };
 use crate::store::Store;
 use crate::telemetry::Recorder;
+use crate::tools::{AgentTool, ClaudeCode, CodexCli, NO_AGENT, Settings};
 
 /// Under the data directory: the Dolt store, and the brief of each work order.
 pub const STORE_DIR: &str = "store";
@@ -247,6 +248,15 @@ pub fn check_configuration(
     Ok(chosen)
 }
 
+/// The adapter of the agent tool `agent_harness` names; None for `none`.
+fn agent_tool(name: &str) -> Option<Arc<dyn AgentTool>> {
+    match name {
+        CodexCli::NAME => Some(Arc::new(CodexCli)),
+        ClaudeCode::NAME => Some(Arc::new(ClaudeCode)),
+        _ => None,
+    }
+}
+
 /// Build the system once, at start. A configuration that does not build starts nothing.
 pub fn build_system(
     configuration: Value,
@@ -265,12 +275,16 @@ pub fn build_system(
         .map_err(|e| BuildError(e.to_string()))?;
     let store =
         Arc::new(Store::open(&data_dir.join(STORE_DIR)).map_err(|e| BuildError(e.to_string()))?);
-    let client = Arc::new(ModelClient {
-        agent_harness: text("agent_harness"),
+    let tool = agent_tool(&text("agent_harness"));
+    let settings = Settings {
         model_id: text("model_id"),
         reasoning_effort: text("reasoning_effort"),
-        scratch_root: scratch.path().to_path_buf(),
         sandbox: sandbox.to_string(),
+    };
+    let client = Arc::new(ModelClient {
+        tool: tool.clone(),
+        settings: settings.clone(),
+        scratch_root: scratch.path().to_path_buf(),
     });
     let ids = Arc::new(Ids::default());
     let form = |slot: &str| chosen[slot].name;
@@ -357,12 +371,7 @@ pub fn build_system(
         .as_f64()
         .unwrap_or(0.0);
     Ok(System {
-        agent: Agent::new(
-            &text("agent_harness"),
-            &text("model_id"),
-            &text("reasoning_effort"),
-            sandbox,
-        ),
+        agent: Agent::new(tool, settings),
         form_names: chosen
             .iter()
             .map(|(slot, f)| (slot.clone(), f.name.to_string()))

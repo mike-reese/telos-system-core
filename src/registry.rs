@@ -7,8 +7,8 @@
 use serde_json::{Value, json};
 
 use crate::contract;
-use crate::model::{CLAUDE, CODEX, NO_AGENT};
 use crate::telemetry::measurements;
+use crate::tools::{ClaudeCode, CodexCli, NO_AGENT};
 
 pub const SYSTEM_NAME: &str = "telos-system-core";
 pub const NULL_FORM: &str = "null_form";
@@ -253,11 +253,11 @@ pub const CONTROLS: &[(&str, &[(&str, &str)])] = &[
                 "No agent runs: the brief is written into the work order's directory.",
             ),
             (
-                CODEX,
+                CodexCli::NAME,
                 "codex-cli in its non-interactive mode, in the work order's directory.",
             ),
             (
-                CLAUDE,
+                ClaudeCode::NAME,
                 "claude-code in its print mode, in the work order's directory.",
             ),
         ],
@@ -291,9 +291,9 @@ pub fn slot(name: &str) -> Option<&'static SlotSpec> {
 /// The agent tool that reaches a model.
 pub fn tool_of_model(model_id: &str) -> Option<&'static str> {
     if model_id.starts_with("gpt-") {
-        Some(CODEX)
+        Some(CodexCli::NAME)
     } else if model_id.starts_with("claude-") {
-        Some(CLAUDE)
+        Some(ClaudeCode::NAME)
     } else {
         None
     }

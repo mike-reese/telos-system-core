@@ -9,11 +9,10 @@ use std::time::Duration;
 
 use common::{BINARY, Running, configuration, null_configuration};
 use serde_json::{Value, json};
-use telos_system_core::agent::{claude_actions, codex_actions};
 use telos_system_core::inspect::reads_of_command;
-use telos_system_core::model::{find_rollout, rollout_usage};
 use telos_system_core::process::command;
 use telos_system_core::telemetry::STEPS;
+use telos_system_core::tools::{claude, codex};
 
 const TASK: &str = "Find the word on the page and post it.";
 const WAIT: Duration = Duration::from_secs(60);
@@ -117,7 +116,7 @@ fn each_read_of_a_command_gets_its_class() {
 fn a_codex_command_line_is_unwrapped_into_one_shell_action() {
     let line = json!({"type": "item.completed", "item": {"id": "item_0", "type": "command_execution",
         "command": "/usr/bin/bash -lc 'cat note.txt'", "aggregated_output": "hello\n", "exit_code": 0, "status": "completed"}});
-    let actions = codex_actions(&line);
+    let actions = codex::actions(&line);
     assert_eq!(actions.len(), 1);
     assert_eq!(
         (actions[0].tool.as_str(), actions[0].reference.as_str()),
@@ -150,9 +149,9 @@ fn the_session_file_of_a_codex_run_gives_its_token_counts_whole() {
         ),
     )
     .unwrap();
-    assert_eq!(find_rollout(dir.path(), thread), Some(file.clone()));
-    assert_eq!(find_rollout(dir.path(), "another-thread"), None);
-    let usage = rollout_usage(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(codex::find_rollout(dir.path(), thread), Some(file.clone()));
+    assert_eq!(codex::find_rollout(dir.path(), "another-thread"), None);
+    let usage = codex::rollout_usage(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(
         (
             usage.input_tokens,
@@ -166,10 +165,58 @@ fn the_session_file_of_a_codex_run_gives_its_token_counts_whole() {
 }
 
 #[test]
+fn the_session_files_of_a_claude_run_are_its_own_and_its_subagents() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = "05f912ef-ee5f-4390-8ab8-58eca02dceda";
+    let project = dir.path().join("-workspace");
+    let subagents = project.join(session).join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    let main = project.join(format!("{session}.jsonl"));
+    let subagent = subagents.join("agent-a33ac038573dd04f6.jsonl");
+    std::fs::write(&main, "").unwrap();
+    std::fs::write(&subagent, "").unwrap();
+    std::fs::write(subagents.join("agent-a33ac038573dd04f6.meta.json"), "{}").unwrap();
+    assert_eq!(
+        claude::find_session(dir.path(), session),
+        vec![main, subagent]
+    );
+}
+
+#[test]
+fn the_session_files_of_a_claude_run_count_each_message_once_at_its_last_line() {
+    let main = concat!(
+        r#"{"type":"user","message":{"role":"user","content":"Find the word."}}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"id":"msg_1","content":[{"type":"thinking"}],"usage":{"input_tokens":2,"cache_read_input_tokens":100,"cache_creation_input_tokens":20,"output_tokens":7,"output_tokens_details":{"thinking_tokens":3}}}}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"id":"msg_1","content":[{"type":"tool_use"}],"usage":{"input_tokens":2,"cache_read_input_tokens":100,"cache_creation_input_tokens":20,"output_tokens":40,"output_tokens_details":{"thinking_tokens":12}}}}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"id":"msg_2","content":[{"type":"text"}],"usage":{"input_tokens":1,"cache_read_input_tokens":150,"cache_creation_input_tokens":0,"output_tokens":10,"output_tokens_details":{"thinking_tokens":0}}}}"#,
+        "\n",
+    );
+    let subagent = concat!(
+        r#"{"type":"assistant","message":{"id":"msg_3","content":[{"type":"text"}],"usage":{"input_tokens":3,"cache_read_input_tokens":0,"cache_creation_input_tokens":50,"output_tokens":5,"output_tokens_details":{"thinking_tokens":0}}}}"#,
+        "\n",
+    );
+    let usage = claude::session_usage(&[main.to_string(), subagent.to_string()]).unwrap();
+    assert_eq!(
+        (
+            usage.input_tokens,
+            usage.cached_input_tokens,
+            usage.cache_write_tokens,
+            usage.output_tokens,
+            usage.reasoning_tokens,
+            usage.total_tokens()
+        ),
+        (326, 250, 70, 55, 12, 381)
+    );
+}
+
+#[test]
 fn a_claude_tool_use_names_the_file_it_read() {
     let event = json!({"type": "assistant", "message": {"content": [
         {"type": "tool_use", "name": "Read", "input": {"file_path": "/workspace/notes.md"}}]}});
-    let actions = claude_actions(&event);
+    let actions = claude::actions(&event);
     assert_eq!(
         (actions[0].tool.as_str(), actions[0].reference.as_str()),
         ("Read", "/workspace/notes.md")

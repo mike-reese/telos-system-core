@@ -69,7 +69,9 @@ Each step is one of two kinds.
 
 The agent is a control, `agent_harness`: `none` (no agent runs; the brief is kept in the work
 order's brief directory), `codex-cli`, or `claude-code`. The model calls of the learned steps
-use the same tool and model. The agent works in the one workspace, the same for every work
+use the same tool and model. Each tool is one adapter in `src/tools/`, chosen by that control:
+its command lines (`codex exec --json`; `claude --print --output-format stream-json`), the
+actions and last message in its stream, and its session file, where its token counts are. The agent works in the one workspace, the same for every work
 order; it gets the brief on stdin.
 
 One form has a param: `threshold`'s `max_refusals`, the refusals of "done" in a row before the

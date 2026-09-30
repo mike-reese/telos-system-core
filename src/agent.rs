@@ -8,38 +8,12 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::Arc;
 
-use regex::Regex;
 use serde::Serialize;
-use serde_json::Value;
 
-use crate::model::{
-    CODEX, NO_AGENT, Usage, claude_usage, codex_rollout, codex_thread_id, codex_usage,
-    rollout_usage,
-};
-use crate::process::{self, run_streaming};
-
-/// The command inside a `bash -lc '...'` wrapper, as codex runs a shell command.
-pub fn unwrap_shell(command: &str) -> String {
-    static WRAP: OnceLock<Regex> = OnceLock::new();
-    let wrap = WRAP.get_or_init(|| {
-        Regex::new(
-            r#"(?s)^(?:/usr/bin/|/bin/)?(?:ba)?sh\s+-l?c\s+(?:'(?P<single>.*)'|"(?P<double>.*)")$"#,
-        )
-        .unwrap()
-    });
-    match wrap.captures(command.trim()) {
-        Some(found) => match (found.name("single"), found.name("double")) {
-            (Some(inner), _) => inner.as_str().replace("'\\''", "'"),
-            (_, Some(inner)) => inner.as_str().to_string(),
-            _ => command.to_string(),
-        },
-        None => command.to_string(),
-    }
-}
+use crate::model::Usage;
+use crate::tools::{self, AgentTool, Mode, NO_AGENT, Settings};
 
 /// One thing the agent did: a tool call, a message, or a note of its reasoning.
 #[derive(Debug, Clone, Serialize, PartialEq, schemars::JsonSchema)]
@@ -55,7 +29,7 @@ pub struct Action {
 }
 
 impl Action {
-    fn new(tool: &str, reference: impl Into<String>) -> Self {
+    pub(crate) fn new(tool: &str, reference: impl Into<String>) -> Self {
         let reference: String = reference.into();
         Action {
             tool: tool.to_string(),
@@ -85,143 +59,20 @@ pub struct AgentRun {
 /// The name of the session file's copy in the work order's own directory.
 pub const SESSION_FILE: &str = "session.jsonl";
 
-fn text_of(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        Value::Null => String::new(),
-        other => other.to_string(),
-    }
-}
-
-/// The actions of one codex event line.
-pub fn codex_actions(event: &Value) -> Vec<Action> {
-    if event["type"] != "item.completed" {
-        return vec![];
-    }
-    let item = &event["item"];
-    let status = item["status"].as_str().map(str::to_string);
-    match item["type"].as_str().unwrap_or_default() {
-        "command_execution" => {
-            let mut action = Action::new("shell", unwrap_shell(&text_of(&item["command"])));
-            action.status = status;
-            action.exit_code = item["exit_code"].as_i64();
-            action.output = item["aggregated_output"].as_str().map(str::to_string);
-            vec![action]
-        }
-        "file_change" => item["changes"]
-            .as_array()
-            .map(|changes| {
-                changes
-                    .iter()
-                    .map(|c| {
-                        let kind = c["kind"].as_str().unwrap_or("change");
-                        let mut action =
-                            Action::new("file_change", format!("{kind} {}", text_of(&c["path"])));
-                        action.status = status.clone();
-                        action
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        "agent_message" => vec![Action::new("message", text_of(&item["text"]))],
-        "reasoning" => vec![Action::new("reasoning", text_of(&item["text"]))],
-        "web_search" => vec![Action::new("web_search", text_of(&item["query"]))],
-        "mcp_tool_call" => {
-            let name = format!(
-                "mcp:{}.{}",
-                text_of(&item["server"]),
-                text_of(&item["tool"])
-            );
-            let mut action = Action::new(&name, item["arguments"].to_string());
-            action.status = status;
-            vec![action]
-        }
-        other => vec![Action::new(other, item.to_string())],
-    }
-}
-
-/// The input field that names what a claude tool call used.
-const CLAUDE_REFERENCE: &[&str] = &[
-    "command",
-    "file_path",
-    "url",
-    "path",
-    "pattern",
-    "query",
-    "notebook_path",
-];
-
-/// The actions of one claude stream event.
-pub fn claude_actions(event: &Value) -> Vec<Action> {
-    if event["type"] != "assistant" {
-        return vec![];
-    }
-    let mut actions = vec![];
-    for block in event["message"]["content"].as_array().into_iter().flatten() {
-        match block["type"].as_str() {
-            Some("tool_use") => {
-                let given = &block["input"];
-                let reference = CLAUDE_REFERENCE
-                    .iter()
-                    .find_map(|key| given.get(*key).map(text_of))
-                    .unwrap_or_else(|| given.to_string());
-                actions.push(Action::new(&text_of(&block["name"]), reference));
-            }
-            Some("text") => actions.push(Action::new("message", text_of(&block["text"]))),
-            _ => {}
-        }
-    }
-    actions
-}
-
-/// The agent of the configuration: none, codex-cli, or claude-code.
+/// The agent of the configuration: no tool, or the adapter of the tool `agent_harness` names.
 pub struct Agent {
     pub name: String,
-    model_id: String,
-    reasoning_effort: String,
-    sandbox: String,
+    tool: Option<Arc<dyn AgentTool>>,
+    settings: Settings,
 }
 
 impl Agent {
-    pub fn new(name: &str, model_id: &str, reasoning_effort: &str, sandbox: &str) -> Self {
+    pub fn new(tool: Option<Arc<dyn AgentTool>>, settings: Settings) -> Self {
         Agent {
-            name: name.into(),
-            model_id: model_id.into(),
-            reasoning_effort: reasoning_effort.into(),
-            sandbox: sandbox.into(),
+            name: tool.as_ref().map_or(NO_AGENT, |t| t.name()).to_string(),
+            tool,
+            settings,
         }
-    }
-
-    fn command(&self, directory: &Path, last_message: &Path) -> Command {
-        let mut command;
-        if self.name == CODEX {
-            command = process::command("codex");
-            command.args(["exec", "--json", "--skip-git-repo-check"]);
-            command.args(["--ignore-user-config", "-C"]).arg(directory);
-            if self.sandbox == "container" {
-                command.arg("--dangerously-bypass-approvals-and-sandbox");
-            } else {
-                command.args(["-s", "workspace-write"]);
-            }
-            command.args(["-m", &self.model_id]);
-            command.args([
-                "-c",
-                &format!("model_reasoning_effort={}", self.reasoning_effort),
-            ]);
-            command.arg("-o").arg(last_message).arg("-");
-        } else {
-            command = process::command("claude");
-            command.args(["--print", "--output-format", "stream-json", "--verbose"]);
-            command.args(["--dangerously-skip-permissions", "--no-session-persistence"]);
-            command.args([
-                "--model",
-                &self.model_id,
-                "--effort",
-                &self.reasoning_effort,
-            ]);
-        }
-        command.current_dir(directory);
-        command
     }
 
     /// Do one work order in `directory`, the workspace, with the brief on stdin. `scratch` is
@@ -237,80 +88,37 @@ impl Agent {
         on_line: &mut dyn FnMut(&str),
         on_action: &mut dyn FnMut(&Action),
     ) -> AgentRun {
-        if self.name == NO_AGENT {
+        let Some(tool) = &self.tool else {
             return AgentRun {
                 final_message: "No agent ran.".into(),
                 stop_reason: "no_agent".into(),
                 ..AgentRun::default()
             };
-        }
-        let last_message = scratch.join("last-message.txt");
-        let mut run = AgentRun {
-            stop_reason: "ended".into(),
-            ..AgentRun::default()
         };
-        let limit = Duration::from_secs_f64(time_left.max(0.0));
-        let mut thread_id: Option<String> = None;
-        let finished = run_streaming(
-            self.command(directory, &last_message),
+        let session = tools::run(
+            tool.as_ref(),
+            Mode::Work,
+            &self.settings,
             brief,
-            limit,
-            |line| {
-                on_line(line);
-                let Ok(event) = serde_json::from_str::<Value>(line) else {
-                    return;
-                };
-                let actions = if self.name == CODEX {
-                    thread_id = thread_id.take().or_else(|| codex_thread_id(&event));
-                    if event["type"] == "turn.completed" {
-                        run.usage.add(&codex_usage(&event["usage"]));
-                    }
-                    codex_actions(&event)
-                } else {
-                    if event["type"] == "result" {
-                        run.usage.add(&claude_usage(&event["usage"]));
-                        run.final_message = text_of(&event["result"]);
-                    }
-                    claude_actions(&event)
-                };
-                for action in &actions {
-                    run.actions += 1;
-                    on_action(action);
-                }
-            },
+            directory,
+            &scratch.join("last-message.txt"),
+            time_left,
+            on_line,
+            on_action,
         );
-        match finished {
-            Ok(finished) => {
-                run.exit_code = finished.code;
-                run.stderr = finished.stderr;
-                if finished.timed_out {
-                    run.stop_reason = "time_limit".into();
-                } else if finished.code != Some(0) {
-                    run.stop_reason = "tool_error".into();
-                }
-            }
-            Err(error) => {
-                run.stop_reason = "tool_error".into();
-                run.stderr = error.to_string();
-            }
-        }
-        if self.name == CODEX {
-            if let Ok(message) = fs::read_to_string(&last_message) {
-                run.final_message = message;
-                let _ = fs::remove_file(&last_message);
-            }
-            if let Some(id) = &thread_id
-                && let Some(rollout) = codex_rollout(id)
-            {
-                let kept = scratch.join(SESSION_FILE);
-                if fs::copy(&rollout, &kept).is_ok() {
-                    run.session_file = Some(kept.display().to_string());
-                }
-                if let Ok(text) = fs::read_to_string(&rollout)
-                    && let Some(usage) = rollout_usage(&text)
-                {
-                    run.usage = usage;
-                }
+        let mut run = AgentRun {
+            final_message: session.final_message,
+            usage: session.usage,
+            actions: session.actions,
+            exit_code: session.exit_code,
+            stop_reason: session.stop_reason,
+            stderr: session.stderr,
+            session_file: None,
+        };
+        if let Some(file) = &session.file {
+            let kept = scratch.join(SESSION_FILE);
+            if fs::copy(file, &kept).is_ok() {
+                run.session_file = Some(kept.display().to_string());
             }
         }
         run

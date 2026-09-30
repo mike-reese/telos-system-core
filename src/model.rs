@@ -1,24 +1,19 @@
 //! Model calls through a logged-in agent tool, and the token counts each call reports.
 //!
-//! A learned step makes one call with no tools: `codex exec` or `claude --print`. The tool's own
-//! login is the only credential. The counts come from what the tool reports; none is estimated.
-//! Codex keeps a session file per thread; its running token total is the count of a call the
-//! time limit ended, which the event stream never reports.
+//! A learned step makes one call with no tools, through the adapter of the configured agent
+//! tool. The tool's own login is the only credential. The counts come from what the tool
+//! reports; none is estimated. They come from the tool's session file, so a call the time limit
+//! ended reports what it spent.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::errors::{LoopEnd, ReplyInvalid, Result};
-use crate::process::{self, run_streaming};
-
-pub const CODEX: &str = "codex-cli";
-pub const CLAUDE: &str = "claude-code";
-pub const NO_AGENT: &str = "none";
+use crate::tools::{self, AgentTool, Mode, Settings};
 
 pub const SYSTEM_PROMPT: &str = "You are one step of a system that works toward a goal. Answer \
 with exactly one JSON object and nothing else. Use no tool.";
@@ -51,97 +46,6 @@ impl Usage {
         let mut value = serde_json::to_value(self).unwrap();
         value["total_tokens"] = self.total_tokens().into();
         value
-    }
-}
-
-fn count(value: &Value, key: &str) -> u64 {
-    value.get(key).and_then(Value::as_u64).unwrap_or(0)
-}
-
-/// The thread id a codex `thread.started` event names.
-pub fn codex_thread_id(event: &Value) -> Option<String> {
-    (event["type"] == "thread.started")
-        .then(|| event["thread_id"].as_str().map(str::to_string))
-        .flatten()
-}
-
-/// Where codex keeps its session files: `$CODEX_HOME/sessions`, or `~/.codex/sessions`.
-fn codex_sessions_dir() -> PathBuf {
-    let home = std::env::var_os("CODEX_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".codex")
-        });
-    home.join("sessions")
-}
-
-/// The session file of one codex thread under `dir`: `rollout-<time>-<thread id>.jsonl`, in a
-/// directory by date.
-pub fn find_rollout(dir: &Path, thread_id: &str) -> Option<PathBuf> {
-    let suffix = format!("-{thread_id}.jsonl");
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(next) = pending.pop() {
-        let Ok(entries) = fs::read_dir(&next) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("rollout-") && name.ends_with(&suffix))
-            {
-                return Some(path);
-            }
-        }
-    }
-    None
-}
-
-/// The session file of one codex thread, where codex keeps it.
-pub fn codex_rollout(thread_id: &str) -> Option<PathBuf> {
-    find_rollout(&codex_sessions_dir(), thread_id)
-}
-
-/// The token counts of a codex session file: the running total of its last `token_count` event.
-/// The file grows as the session runs, so a session the time limit ended has one too.
-pub fn rollout_usage(text: &str) -> Option<Usage> {
-    text.lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|row| row["type"] == "event_msg" && row["payload"]["type"] == "token_count")
-        .find_map(|row| {
-            let total = &row["payload"]["info"]["total_token_usage"];
-            total.is_object().then(|| codex_usage(total))
-        })
-}
-
-/// The counts of one codex `turn.completed` event.
-pub fn codex_usage(usage: &Value) -> Usage {
-    Usage {
-        input_tokens: count(usage, "input_tokens"),
-        cached_input_tokens: count(usage, "cached_input_tokens"),
-        cache_write_tokens: count(usage, "cache_write_input_tokens"),
-        output_tokens: count(usage, "output_tokens"),
-        reasoning_tokens: count(usage, "reasoning_output_tokens"),
-    }
-}
-
-/// The counts of one claude `result` event. Its `input_tokens` excludes the cache.
-pub fn claude_usage(usage: &Value) -> Usage {
-    let read = count(usage, "cache_read_input_tokens");
-    let written = count(usage, "cache_creation_input_tokens");
-    Usage {
-        input_tokens: count(usage, "input_tokens") + read + written,
-        cached_input_tokens: read,
-        cache_write_tokens: written,
-        output_tokens: count(usage, "output_tokens"),
-        reasoning_tokens: usage
-            .get("output_tokens_details")
-            .map(|d| count(d, "thinking_tokens"))
-            .unwrap_or(0),
     }
 }
 
@@ -210,52 +114,13 @@ pub fn last_json_object(text: &str) -> Option<serde_json::Map<String, Value>> {
 
 /// Calls the model of the configuration through the agent tool, with no tools enabled.
 pub struct ModelClient {
-    pub agent_harness: String,
-    pub model_id: String,
-    pub reasoning_effort: String,
+    /// The adapter of the configured agent tool; None when `agent_harness` is `none`.
+    pub tool: Option<Arc<dyn AgentTool>>,
+    pub settings: Settings,
     pub scratch_root: PathBuf,
-    /// `container`: the container is the sandbox; the tool runs without one of its own.
-    pub sandbox: String,
 }
 
 impl ModelClient {
-    fn command(&self, workdir: &std::path::Path, last_message: &std::path::Path) -> Command {
-        let mut command;
-        if self.agent_harness == CODEX {
-            command = process::command("codex");
-            command.args(["exec", "--json", "--skip-git-repo-check"]);
-            command.args(["--ignore-user-config", "-C"]).arg(workdir);
-            if self.sandbox == "container" {
-                command.arg("--dangerously-bypass-approvals-and-sandbox");
-            } else {
-                command.args(["-s", "read-only"]);
-            }
-            command.args(["-m", &self.model_id]);
-            command.args([
-                "-c",
-                &format!("model_reasoning_effort={}", self.reasoning_effort),
-            ]);
-            command.arg("-o").arg(last_message).arg("-");
-        } else {
-            command = process::command("claude");
-            command.args([
-                "--print",
-                "--output-format",
-                "json",
-                "--no-session-persistence",
-            ]);
-            command.args([
-                "--model",
-                &self.model_id,
-                "--effort",
-                &self.reasoning_effort,
-            ]);
-            command.args(["--tools", "", "--system-prompt", SYSTEM_PROMPT]);
-        }
-        command.current_dir(workdir);
-        command
-    }
-
     /// One call. A tool error or a time limit ends the loop; the call is kept for the record.
     pub fn ask(
         &self,
@@ -265,6 +130,11 @@ impl ModelClient {
         let mut call = ModelCall {
             prompt: prompt.to_string(),
             ..ModelCall::default()
+        };
+        let Some(tool) = &self.tool else {
+            let error = "no agent tool is configured to reach a model".to_string();
+            call.error = Some(error.clone());
+            return Err(Box::new((call, LoopEnd::failed("model_error", error))));
         };
         let started = Instant::now();
         let workdir = match tempfile::Builder::new()
@@ -279,78 +149,30 @@ impl ModelClient {
                 )));
             }
         };
-        let last_message = workdir.path().with_extension("last.txt");
-        let input = if self.agent_harness == CODEX {
-            format!("{SYSTEM_PROMPT}\n\n{prompt}")
-        } else {
-            prompt.to_string()
-        };
-        let mut lines = Vec::new();
-        let limit = Duration::from_secs_f64(time_left.max(0.0));
-        let finished = run_streaming(
-            self.command(workdir.path(), &last_message),
-            &input,
-            limit,
-            |line| lines.push(line.to_string()),
+        let session = tools::run(
+            tool.as_ref(),
+            Mode::Call,
+            &self.settings,
+            prompt,
+            workdir.path(),
+            &workdir.path().with_extension("last.txt"),
+            time_left,
+            &mut |_| {},
+            &mut |_| {},
         );
         call.duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 1000.0).round() / 1000.0;
-        let finished = match finished {
-            Ok(finished) => finished,
-            Err(e) => {
-                call.error = Some(e.to_string());
-                return Err(Box::new((
-                    call,
-                    LoopEnd::failed("model_error", e.to_string()),
-                )));
-            }
-        };
-        if self.agent_harness == CODEX {
-            let mut thread_id = None;
-            for event in lines
-                .iter()
-                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            {
-                if event["type"] == "turn.completed" {
-                    call.usage.add(&codex_usage(&event["usage"]));
-                }
-                thread_id = thread_id.or_else(|| codex_thread_id(&event));
-            }
-            if let Some(id) = &thread_id
-                && let Some(rollout) = codex_rollout(id)
-                && let Ok(text) = fs::read_to_string(&rollout)
-                && let Some(usage) = rollout_usage(&text)
-            {
-                call.usage = usage;
-            }
-            call.reply = fs::read_to_string(&last_message).unwrap_or_default();
-            let _ = fs::remove_file(&last_message);
-        }
-        if finished.timed_out {
+        call.usage = session.usage;
+        call.reply = session.final_message;
+        if session.stop_reason == "time_limit" {
             call.error = Some("time limit".into());
             let end =
                 LoopEnd::truncated("time_limit", "a model call passed the time that was left");
             return Err(Box::new((call, end)));
         }
-        if self.agent_harness != CODEX
-            && let Some(event) = lines
-                .last()
-                .and_then(|l| serde_json::from_str::<Value>(l).ok())
-        {
-            call.usage.add(&claude_usage(&event["usage"]));
-            call.reply = event["result"].as_str().unwrap_or_default().to_string();
-            if event["is_error"] == true {
-                call.error = Some(if call.reply.is_empty() {
-                    "the tool reported an error".into()
-                } else {
-                    call.reply.clone()
-                });
-            }
-        }
-        if finished.code != Some(0) || call.error.is_some() {
-            let error = call
+        if session.stop_reason == "tool_error" || session.error.is_some() {
+            let error = session
                 .error
-                .clone()
-                .unwrap_or_else(|| format!("exit {:?}: {}", finished.code, finished.stderr));
+                .unwrap_or_else(|| format!("exit {:?}: {}", session.exit_code, session.stderr));
             call.error = Some(error.clone());
             return Err(Box::new((call, LoopEnd::failed("model_error", error))));
         }
