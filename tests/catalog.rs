@@ -25,7 +25,7 @@ fn the_catalog_command_prints_a_valid_system_catalog() {
 }
 
 #[test]
-fn each_of_the_twelve_steps_is_a_slot_with_a_null_form_and_one_standard_form() {
+fn the_twelve_steps_and_the_agent_tools_are_thirteen_slots_each_with_a_null_and_a_standard_form() {
     let catalog = catalog();
     let slots = catalog["slots"].as_array().unwrap();
     let names: Vec<&str> = slots.iter().map(|s| s["name"].as_str().unwrap()).collect();
@@ -44,6 +44,7 @@ fn each_of_the_twelve_steps_is_a_slot_with_a_null_form_and_one_standard_form() {
             "context_retrieve",
             "context_select",
             "context_assemble",
+            "agent_tools",
         ]
     );
     for slot in slots {
@@ -55,6 +56,17 @@ fn each_of_the_twelve_steps_is_a_slot_with_a_null_form_and_one_standard_form() {
         assert_eq!(null["standard"], false);
         assert_eq!(forms.iter().filter(|f| f["standard"] == true).count(), 1);
     }
+}
+
+#[test]
+fn the_catalog_declares_the_two_views() {
+    let names: Vec<String> = catalog()["views"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["loop", "knowledge"]);
 }
 
 #[test]

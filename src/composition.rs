@@ -12,6 +12,7 @@ use crate::capture::{Capture, CaptureProxy, NoCapture};
 use crate::contract;
 use crate::errors::{BuildError, LoopEnd, Result};
 use crate::events::Measure;
+use crate::knowledge::{AgentTools, KnowledgeTools, NoTools, SOCKET_FILE};
 use crate::model::ModelClient;
 use crate::registry::{CONTROLS, FormSpec, SLOTS, slot, tool_of_model};
 use crate::steps::context::{
@@ -88,6 +89,8 @@ pub struct Forms {
     pub context_retrieve: Box<dyn Retrieve>,
     pub context_select: Box<dyn Select>,
     pub context_assemble: Box<dyn Assemble>,
+    /// Not a step: what the agent gets from the system while it works.
+    pub agent_tools: Box<dyn AgentTools>,
 }
 
 /// The running counts of the process, for the measurements.
@@ -273,8 +276,11 @@ pub fn build_system(
         .prefix("telos-system-core-")
         .tempdir()
         .map_err(|e| BuildError(e.to_string()))?;
-    let store =
-        Arc::new(Store::open(&data_dir.join(STORE_DIR)).map_err(|e| BuildError(e.to_string()))?);
+    let recorder = Arc::new(recorder);
+    let store = Arc::new(
+        Store::open(&data_dir.join(STORE_DIR), recorder.clone())
+            .map_err(|e| BuildError(e.to_string()))?,
+    );
     let tool = agent_tool(&text("agent_harness"));
     let settings = Settings {
         model_id: text("model_id"),
@@ -365,8 +371,17 @@ pub fn build_system(
             "structured" => Box::new(StructuredAssemble),
             _ => Box::new(NullAssemble),
         },
+        agent_tools: match form("agent_tools") {
+            "knowledge" => Box::new(KnowledgeTools {
+                store: store.clone(),
+                ids: ids.clone(),
+                socket: data_dir.join(SOCKET_FILE),
+                executable: std::env::current_exe()
+                    .map_err(|e| BuildError(format!("the path of this binary: {e}")))?,
+            }),
+            _ => Box::new(NoTools),
+        },
     };
-    let recorder = Arc::new(recorder);
     let time_limit = configuration["limits"]["time_limit_s"]
         .as_f64()
         .unwrap_or(0.0);

@@ -17,7 +17,10 @@ kept in `briefs/<work order>/` of the data directory. The agent tool works in th
 workspace, with the brief on stdin.
 
 Every event goes to stdout, one JSON line each, and every line is checked against the
-contract's schemas before it is written: `ready` first, then one `step` record per step call,
+contract's schemas before it is written: `ready` first, then a `step_started` and a `step`
+record per step call, an `agent_started` and an `agent_ended` record per work order, a
+`store_read` or `store_write` record for each read and write of the store with the station that
+made it,
 one `agent_action` record per tool call of the agent, one `exchange` record per captured
 request, the measurements, the four core measurements, and one `terminal` when a prompt's loop
 ends. Nothing else goes to stdout. The events and measurements are types in `events.rs`, and
@@ -43,6 +46,7 @@ reads the prompt and nothing else, works once, and the loop ends.
 | `context_retrieve` | Every current statement. | `model`: statements and Knowledge records that might govern the work. |
 | `context_select` | Every candidate. | `model`: the items the model labels governing or supporting; the rest are listed as excluded. |
 | `context_assemble` | The goal and the environment's address. | `structured`: the work order, the Truth, records inline and as files, the report format. |
+| `agent_tools` | The agent gets no tools from the system. | `knowledge`: `read`, `discover`, and `add_knowledge` on the store while the agent works. |
 
 Only `confidence_gate`'s `threshold` has a param; every other standard form takes `params: {}`.
 Every model call and every brief holds its inputs whole.
@@ -85,11 +89,13 @@ pins none.
 
 ```
 cargo run -- catalog                            # the system catalog, as JSON
+cargo run -- view loop                          # one view the catalog declares, one HTML document
+cargo run -- tools --socket <path>              # the knowledge tools over stdio; the agent tool starts it
 cargo run -- inspect <records file>            # each step's reads, the agent's reads, the station report
 cargo run -- inspect <file> --pass 2 --step decide  # one step's exact prompts and replies
 cargo run -- inspect <file> --reads             # every read of every agent action, classified
 cargo run -- inspect <file> --json              # the same report as JSON
-cargo test                                      # the tests; they need `dolt` on the path
+cargo test                                      # the tests; they need `dolt` and `codex` on the path
 TELEMETRY_SCHEMA_WRITE=1 cargo test --test vocabulary   # rewrite telemetry.schema.json
 cargo test --test live -- --ignored             # the live tests: real model calls, logged-in tools
 cargo fmt --check && cargo clippy --all-targets -- -D warnings
@@ -101,6 +107,12 @@ cost, then the station report: the twelve steps and the agent as thirteen statio
 its seconds, tokens, what it read and made, what it discarded, and what the next station took,
 and the station with the most of each. For each work order it shows what the brief offered and
 what the agent opened. `--json` gives the same report as JSON, with a `stations` array per pass.
+
+`view <name>` prints one of the two views the catalog declares, `loop` and `knowledge`: a page
+that draws this process's own records, given to it line by line. `tools --socket <path>` is the
+MCP server named `knowledge` that the agent tool starts when `agent_tools` is `knowledge`; it
+passes each line to the socket the process serves while the agent works, and each reply back.
+`DESIGN.md` says both in full. `docker/start.sh` passes `view` through as it passes `catalog`.
 
 `scripts/complexity.sh` needs `rust-code-analysis-cli` (`cargo install rust-code-analysis-cli
 --locked`) and `jq`.

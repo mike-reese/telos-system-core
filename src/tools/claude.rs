@@ -10,12 +10,17 @@ use std::process::Command;
 
 use serde_json::Value;
 
-use super::{AgentTool, Mode, Session, Settings, count, text_of};
+use serde_json::json;
+
+use super::{AgentTool, Mode, Session, Settings, ToolServerCommand, count, text_of};
 use crate::agent::Action;
 use crate::model::{SYSTEM_PROMPT, Usage};
 use crate::process;
 
 pub struct ClaudeCode;
+
+/// The file of the tool server, in the work order's own directory.
+pub const MCP_CONFIG: &str = "mcp.json";
 
 impl ClaudeCode {
     pub const NAME: &'static str = "claude-code";
@@ -32,6 +37,7 @@ impl AgentTool for ClaudeCode {
         settings: &Settings,
         directory: &Path,
         _last_message: &Path,
+        tool_flags: &[String],
     ) -> Command {
         let mut command = process::command("claude");
         command.args(["--print", "--output-format", "stream-json", "--verbose"]);
@@ -44,6 +50,7 @@ impl AgentTool for ClaudeCode {
         match mode {
             Mode::Work => {
                 command.arg("--dangerously-skip-permissions");
+                command.args(tool_flags);
             }
             Mode::Call => {
                 command.args(["--tools", "", "--system-prompt", SYSTEM_PROMPT]);
@@ -55,6 +62,26 @@ impl AgentTool for ClaudeCode {
 
     fn input(&self, _mode: Mode, text: &str) -> String {
         text.to_string()
+    }
+
+    /// claude reads its servers from a file: `mcp.json` in `scratch`, and no other server.
+    fn tool_flags(
+        &self,
+        server: &ToolServerCommand,
+        scratch: &Path,
+    ) -> std::io::Result<Vec<String>> {
+        let file = scratch.join(MCP_CONFIG);
+        let config = json!({"mcpServers": {server.name.as_str(): {
+            "type": "stdio",
+            "command": server.command,
+            "args": server.args,
+        }}});
+        fs::write(&file, serde_json::to_string_pretty(&config)?)?;
+        Ok(vec![
+            "--mcp-config".into(),
+            file.display().to_string(),
+            "--strict-mcp-config".into(),
+        ])
     }
 
     fn read(&self, event: &Value, session: &mut Session) -> Vec<Action> {

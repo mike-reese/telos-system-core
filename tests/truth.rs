@@ -6,18 +6,30 @@ use serde_json::{Value, json};
 use telos_system_core::composition::Deadline;
 use telos_system_core::steps::truth::{Commit, check_operations};
 use telos_system_core::steps::{Ids, TruthCommit};
-use telos_system_core::store::Store;
-use telos_system_core::telemetry::StepContext;
+use telos_system_core::store::{Station, Store};
+use telos_system_core::telemetry::{Recorder, StepContext};
 use telos_system_core::values::{AGENT, Component, ENVIRONMENT, OWNER, Statement};
 
 fn store() -> (tempfile::TempDir, Arc<Store>) {
     let root = tempfile::tempdir().unwrap();
-    let store = Arc::new(Store::open(&root.path().join("store")).unwrap());
+    let recorder = Arc::new(Recorder::to(Box::new(std::io::sink())));
+    let store = Arc::new(Store::open(&root.path().join("store"), recorder).unwrap());
     (root, store)
 }
 
 fn context(pass: i64) -> StepContext {
-    StepContext::new("key", pass, None, Arc::new(Deadline::new(60.0)))
+    StepContext::new(
+        "truth_commit",
+        "key",
+        pass,
+        None,
+        Arc::new(Deadline::new(60.0)),
+    )
+}
+
+/// The test's own reads of the store.
+fn here() -> Station {
+    Station::new("loop", "key", 1, None)
 }
 
 fn part(id: &str, kind: &str, principal: &str) -> Component {
@@ -105,8 +117,16 @@ fn a_stale_expected_version_is_rejected_and_kept() {
         ["old"]
     );
     assert_eq!(cx.produced["rejected"].as_array().unwrap().len(), 1);
-    let rows = store.query("SELECT reason FROM rejections", ()).unwrap();
-    let reason: String = rows[0].get(0).unwrap();
+    let rows = store
+        .select(
+            &here(),
+            "rejections",
+            "n",
+            "SELECT n, reason FROM rejections",
+            (),
+        )
+        .unwrap();
+    let reason = rows[0]["reason"].as_str().unwrap();
     assert!(reason.contains("version 1"), "{reason}");
 }
 
@@ -138,16 +158,24 @@ fn supersede_keeps_the_old_version_as_history() {
         [(2, "the code is 5678")]
     );
     let rows = store
-        .query(
-            "SELECT version, current FROM statements ORDER BY version",
+        .select(
+            &here(),
+            "statements",
+            "statement_id",
+            "SELECT statement_id, version, current FROM statements ORDER BY version",
             (),
         )
         .unwrap();
-    let history: Vec<(i64, i64)> = rows
+    let history: Vec<(i64, bool)> = rows
         .iter()
-        .map(|r| (r.get(0).unwrap(), r.get(1).unwrap()))
+        .map(|r| {
+            (
+                r["version"].as_i64().unwrap(),
+                r["current"].as_bool().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(history, [(1, 0), (2, 1)]);
+    assert_eq!(history, [(1, false), (2, true)]);
 }
 
 #[test]
@@ -187,7 +215,7 @@ fn a_retired_statement_leaves_the_current_truth() {
         )
         .unwrap();
     assert!(truth.is_empty());
-    assert!(store.current_statements().unwrap().is_empty());
+    assert!(store.current_statements(&here()).unwrap().is_empty());
 }
 
 #[test]

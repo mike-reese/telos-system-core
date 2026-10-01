@@ -183,3 +183,59 @@ fn the_process_ends_with_exit_code_0_on_sigterm() {
     running.wait_for("ready", 1, Duration::from_secs(30));
     assert_eq!(running.stop(), Some(0));
 }
+
+#[test]
+fn each_step_record_follows_a_step_started_record_of_the_same_step_and_pass() {
+    let records =
+        Running::start(&null_configuration(), "http://127.0.0.1:9", "local").run(TASK, WAIT);
+    let marks: Vec<(&str, &str, i64)> = records
+        .iter()
+        .filter(|r| r["event"] == "step_started" || r["event"] == "step")
+        .map(|r| {
+            (
+                r["event"].as_str().unwrap(),
+                r["payload"]["step"].as_str().unwrap(),
+                r["payload"]["pass"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert!(!marks.is_empty());
+    let (pairs, rest) = marks.as_chunks::<2>();
+    assert!(rest.is_empty(), "{marks:?}");
+    for [started, ended] in pairs {
+        assert_eq!((started.0, ended.0), ("step_started", "step"));
+        assert_eq!((started.1, started.2), (ended.1, ended.2));
+    }
+}
+
+#[test]
+fn a_store_write_inside_a_step_names_that_step_as_its_station() {
+    let records =
+        Running::start(&null_configuration(), "http://127.0.0.1:9", "local").run(TASK, WAIT);
+    let stations: Vec<&str> = records
+        .iter()
+        .filter(|r| r["event"] == "store_write" && r["payload"]["table"] == "statements")
+        .map(|r| r["payload"]["station"].as_str().unwrap())
+        .collect();
+    assert!(!stations.is_empty());
+    assert!(
+        stations.iter().all(|s| *s == "truth_commit"),
+        "{stations:?}"
+    );
+}
+
+#[test]
+fn the_row_of_a_work_order_is_written_by_the_loop() {
+    let records =
+        Running::start(&null_configuration(), "http://127.0.0.1:9", "local").run(TASK, WAIT);
+    let write = records
+        .iter()
+        .find(|r| {
+            r["event"] == "store_write"
+                && r["payload"]["table"] == "work_orders"
+                && r["payload"]["operation"] == "insert"
+        })
+        .expect("the work order's row");
+    assert_eq!(write["payload"]["station"], "loop");
+    assert_eq!(write["payload"]["rows"][0]["work_order_id"], "W-0001");
+}

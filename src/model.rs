@@ -156,7 +156,9 @@ impl ModelClient {
             prompt,
             workdir.path(),
             &workdir.path().with_extension("last.txt"),
+            &[],
             time_left,
+            &mut |_| {},
             &mut |_| {},
             &mut |_| {},
         );

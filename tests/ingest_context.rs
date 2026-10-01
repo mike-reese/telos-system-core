@@ -13,7 +13,7 @@ use telos_system_core::values::{
 };
 
 fn context() -> StepContext {
-    StepContext::new("key", 1, None, Arc::new(Deadline::new(60.0)))
+    StepContext::new("ingest", "key", 1, None, Arc::new(Deadline::new(60.0)))
 }
 
 fn ingest() -> EnvelopeIngest {

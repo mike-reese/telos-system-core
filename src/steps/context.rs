@@ -124,7 +124,7 @@ impl Retrieve for ModelRetrieve {
         order: &WorkOrder,
         truth: &[Statement],
     ) -> Result<Vec<Candidate>> {
-        let records = self.store.records()?;
+        let records = self.store.records(&cx.station())?;
         let offered: Vec<Candidate> = truth
             .iter()
             .map(statement_candidate)

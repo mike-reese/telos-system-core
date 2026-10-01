@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::{AgentTool, Mode, Session, Settings, count, text_of};
+use super::{AgentTool, Mode, Session, Settings, ToolServerCommand, count, text_of};
 use crate::agent::Action;
 use crate::model::{SYSTEM_PROMPT, Usage};
 use crate::process;
@@ -31,6 +31,7 @@ impl AgentTool for CodexCli {
         settings: &Settings,
         directory: &Path,
         last_message: &Path,
+        tool_flags: &[String],
     ) -> Command {
         let mut command = process::command("codex");
         command.args(["exec", "--json", "--skip-git-repo-check"]);
@@ -47,6 +48,9 @@ impl AgentTool for CodexCli {
             "-c",
             &format!("model_reasoning_effort={}", settings.reasoning_effort),
         ]);
+        if mode == Mode::Work {
+            command.args(tool_flags);
+        }
         command.arg("-o").arg(last_message).arg("-");
         command.current_dir(directory);
         command
@@ -57,6 +61,24 @@ impl AgentTool for CodexCli {
             Mode::Work => text.to_string(),
             Mode::Call => format!("{SYSTEM_PROMPT}\n\n{text}"),
         }
+    }
+
+    /// codex runs with `--ignore-user-config`, so the server comes as two `-c` overrides: its
+    /// command and its arguments, each a TOML value.
+    fn tool_flags(
+        &self,
+        server: &ToolServerCommand,
+        _scratch: &Path,
+    ) -> std::io::Result<Vec<String>> {
+        let name = &server.name;
+        let command = serde_json::to_string(&server.command.display().to_string())?;
+        let args = serde_json::to_string(&server.args)?;
+        Ok(vec![
+            "-c".into(),
+            format!("mcp_servers.{name}.command={command}"),
+            "-c".into(),
+            format!("mcp_servers.{name}.args={args}"),
+        ])
     }
 
     fn read(&self, event: &Value, session: &mut Session) -> Vec<Action> {

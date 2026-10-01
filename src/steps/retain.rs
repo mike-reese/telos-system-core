@@ -32,7 +32,8 @@ impl Retain for NullRetain {
         components: &[Component],
     ) -> Result<()> {
         cx.read = read(records, components);
-        cx.produced = json!({"kept": 0, "knowledge_records": self.store.knowledge_size()?});
+        cx.produced =
+            json!({"kept": 0, "knowledge_records": self.store.knowledge_size(&cx.station())?});
         Ok(())
     }
 }
@@ -49,8 +50,9 @@ impl Retain for DoltRetain {
         records: &[Record],
         components: &[Component],
     ) -> Result<()> {
-        self.store.add_records(records, &cx.prompt_id, cx.pass)?;
-        self.store.add_components(components, cx.pass, "retained")?;
+        let at = cx.station();
+        self.store.add_records(records, &at)?;
+        self.store.add_components(components, "retained", &at)?;
         let commit = self.store.commit(&format!(
             "Pass {}: {} records, {} parts",
             cx.pass,
@@ -59,7 +61,7 @@ impl Retain for DoltRetain {
         ))?;
         cx.read = read(records, components);
         cx.produced = json!({"kept": records.len() + components.len(),
-                             "knowledge_records": self.store.knowledge_size()?, "commit": commit});
+                             "knowledge_records": self.store.knowledge_size(&at)?, "commit": commit});
         Ok(())
     }
 }

@@ -66,6 +66,10 @@ Each step is one of two kinds.
 | `context_retrieve` | G | Every current statement. | `model`: statements and Knowledge records that might govern the work. Requests, constraints, and capabilities are always included. |
 | `context_select` | G | Every candidate. | `model`: the items the model labels governing or supporting; every candidate it leaves out is listed as excluded. |
 | `context_assemble` | M | The goal only, and the environment's address. | `structured`: goal, done condition, constraints, Truth, records inline and as files, capabilities, and the report format. |
+| `agent_tools` | agent | The agent gets no tools from the system: the plain agent. | `knowledge`: three tools on the store while the agent works: `read`, `discover`, and `add_knowledge`. |
+
+`agent_tools` is not a step and not in `STEPS`: it shapes the inner loop. With every slot at
+`null_form`, it too gives the agent nothing.
 
 The agent is a control, `agent_harness`: `none` (no agent runs; the brief is kept in the work
 order's brief directory), `codex-cli`, or `claude-code`. The model calls of the learned steps
@@ -96,6 +100,33 @@ file, `session.jsonl`, are under `briefs/<work order>/`.
 | `rejections` | Each rejected operation and why. |
 | `work_orders` | Each work order: its goal, reason, done condition, action class, confidence, constraints, brief directory, brief, and the brief's size. A work order is data. |
 | `session_events` | Every raw event line of every agent session, in order. |
+| `tool_calls` | Each call of a knowledge tool: `tool_call_id` (`T-0001`), its work order, the agent's session id, the tool, its arguments, its whole result or its error, when it started, and how long it took. |
+
+## The knowledge tools
+
+With `agent_tools: knowledge`, the main process listens on a Unix socket in the data directory,
+`tools.sock`, while the agent works. The agent tool starts `telos-system-core tools --socket
+<path>`, an MCP server over stdio named `knowledge` that passes each JSON-RPC line to the
+socket and each reply back; it prints nothing else. The main process answers every call, so
+only it prints records. In work mode only, claude-code gets `--mcp-config <file>
+--strict-mcp-config`, the file `mcp.json` in the work order's brief directory, and codex-cli
+gets `-c mcp_servers.knowledge.command=...` and `-c mcp_servers.knowledge.args=[...]`, because it
+runs with `--ignore-user-config`. The brief does not name the tools; the agent finds them in
+its tool list.
+
+- `read {id}`: one item (`R-`, `C-`, `S-`, or `W-`), whole, with its links out and in. A
+  statement is its current version, or its last one.
+- `discover {}`: every item with its id, kind, and text, and every link.
+- `add_knowledge {text, label}`: one `information` row with the principal `agent`, the channel
+  `tool`, the prompt, the pass, and the work order. It returns the record id. The only check is
+  that the row is written.
+
+The links come from the store: a part is `part_of` its record, a statement is `supported_by` its
+parts, a work order is `because` of its statements, and a record is `from` its work order. A
+call's reads and writes come first, each with the call's id, and its `tool_calls` row last.
+Every record the agent added during a work order joins the next pass's records at
+`interpret`, after the records `ingest` made. It is interpreted once and stored once: `retain`
+stores only the records `ingest` made.
 
 The data directory is the system's own. Whoever runs the process decides what to keep of it.
 
@@ -127,9 +158,22 @@ vocabulary as one document, and a test fails when it and the code differ, so a n
 change to that file. Before each terminal the recorder writes the four core measurements:
 `total_tokens`, `input_tokens`, `output_tokens`, and `elapsed_s`.
 
-Every step writes one `step` record: the pass, the form, the duration, the model calls with
-their exact prompts, replies, and token counts, what the step read (ids and counts), and what
-it produced. The agent's session is recorded three times: raw, line by line, in `session_events`;
+Every step writes one `step_started` record when it begins (the pass, the step, the form, the
+work order) and one `step` record when it ends: the pass, the form, the duration, the model
+calls with their exact prompts, replies, and token counts, what the step read (ids and counts),
+and what it produced. The agent's work order begins with one `agent_started` record and ends
+with `agent_ended`, which names the tool's own session id: claude's session id, or codex's
+thread id.
+
+Every read and write of a row is a record of the station that made it, printed after the
+statement succeeds: `store_read` (`table`, and the `ids` of the rows it returned, empty for a
+count) and `store_write` (`table`, `operation`, `insert` or `update`, and `rows`, each row
+whole: an update's row is read back by its key). Both name `prompt_id`, `pass`,
+`work_order_id`, `tool_call_id`, and `station`: one of the twelve steps; `agent` for a tool
+call; or `loop` for the loop's own calls outside any step: the work order row, the brief, the
+session lines, the two Truth reads between steps, and the knowledge count. Each store method
+takes the caller's station, so the worker thread's session lines and the tool thread's calls
+never mix. A Dolt commit is not a row and prints nothing; the step record names it. The agent's session is recorded three times: raw, line by line, in `session_events`;
 as one `agent_action` record per tool call, with the command, file, or address it used and the
 whole output of a command; and as the tool's own session file, copied beside the brief as
 `session.jsonl` when the tool ends, for any reason. The agent's token counts come from that
@@ -155,9 +199,38 @@ with the most seconds, the one with the most tokens, and the one with the most s
 it read. Every count comes from the step's own record; the report maps each form's keys and
 adds nothing to the records.
 
+## The views
+
+The catalog declares two views, `loop` and `knowledge`. `telos-system-core view <name>` prints
+one self-contained HTML document: its scripts and styles inline, nothing loaded. Its sources
+are under `src/views/`, joined at compile time; Cytoscape.js is vendored in
+`src/views/vendor/`, with its licence. A view's only input is the messages of its parent
+window: `{"kind": "reset"}`, and `{"kind": "lines", "lines": [...]}`, each string one stdout
+line of the process, in order. Its picture is a function of the lines since the last reset,
+and it sends nothing back. Its clock is the `time` of the newest line plus the wall time since
+that line arrived. Both work in light and dark.
+
+- `loop` draws one pass as a ring: the twelve steps in order, then the agent. A station is lit
+  from its start record to its end record. Each shows its last seconds and tokens; the centre
+  shows the prompt, the pass, the work order, and the time since the station was lit. A click
+  on a step opens its last `step` record whole; a click on the agent opens the session: its
+  `agent_action` records and its tool calls, in order, whole.
+- `knowledge` draws the graph of the store. A node is a `store_write` row of `information`,
+  `components`, `statements` (the newest version; the earlier ones are its history), or
+  `work_orders`. The edges are the links above, and `given` from a work order to each item of
+  its brief. The fill counts the reads that chose an item: the statements `truth_evidence`
+  produced, the statements `decide` gave as its reason, the items a brief handed the agent,
+  and the items the agent read with `read`. Every store read and write flashes a ring on its
+  node that fades over 3 s; a read and a write have their own colours. `discover` flashes and
+  does not fill. Cytoscape's `cose` lays out the first draw; a later node is placed next to a
+  neighbour. A click on a node shows the item whole and every read and write of it, with the
+  station, the pass, the tool call, and the time.
+
 ## Limits of this version
 
 - The agent can bypass the proxy if it finds the environment's own address.
+- The agent runs as the same user as the system, and Dolt listens on localhost with no
+  password, so an agent can reach the store around its tools. Such a read prints nothing.
 - A private profile of the owner is not read yet.
 - Knowledge starts empty for each process. Snapshots are not built. The store creates its
   tables at start, so a later process cannot reopen an earlier data directory yet.

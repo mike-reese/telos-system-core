@@ -30,7 +30,13 @@ fn gate(
     truth: &[Statement],
     state: &mut PromptState,
 ) -> (Decision, serde_json::Value) {
-    let mut cx = StepContext::new("key", 1, None, Arc::new(Deadline::new(60.0)));
+    let mut cx = StepContext::new(
+        "confidence_gate",
+        "key",
+        1,
+        None,
+        Arc::new(Deadline::new(60.0)),
+    );
     let result = ThresholdGate { max_refusals: 2 }
         .run(&mut cx, decision, truth, state, 0.9)
         .unwrap();

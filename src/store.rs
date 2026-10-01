@@ -1,28 +1,43 @@
 //! The store: one Dolt database, `knowledge`, served by `dolt sql-server` for this process. It
 //! lives under the system's data directory, the system's own memory.
 //!
-//! Knowledge, the Truth, the work orders, and the raw agent sessions are tables of it. Each
-//! write that ends a step is one Dolt commit, so every revision can be read back with
-//! `dolt log` and `dolt diff`. The store holds one connection behind one lock.
+//! Knowledge, the Truth, the work orders, the raw agent sessions, and the agent's tool calls are
+//! tables of it. Each write that ends a step is one Dolt commit, so every revision can be read
+//! back with `dolt log` and `dolt diff`. The store holds one connection behind one lock.
+//!
+//! Every read and every write of a row names the station that made it, and the store prints it
+//! after the statement succeeds: a `store_read` with the ids of the rows it returned, or a
+//! `store_write` with each row whole. The station is the caller's, given with each call, so two
+//! threads that use the store at once never mix their events. A Dolt commit is not a row and
+//! prints nothing.
 
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use mysql::consts::ColumnType;
 use mysql::prelude::Queryable;
 use mysql::{Conn, OptsBuilder, Params, Row, Value as Sql};
+use serde_json::{Map, Value, json};
 
 use crate::errors::{LoopEnd, Result};
+use crate::events::{Event, StoreRead, StoreWrite};
 use crate::process::command;
+use crate::telemetry::Recorder;
 use crate::values::{Component, Record, Statement, WorkOrder, now, sha256};
 
 pub const DATABASE: &str = "knowledge";
 const AUTHOR: &str = "telos-system-core <telos-system-core@localhost>";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The station of a call the loop makes outside any step.
+pub const LOOP: &str = "loop";
+/// The station of a call the agent makes with a tool.
+pub const AGENT: &str = "agent";
 
 const SCHEMA: &[&str] = &[
     "CREATE TABLE information (
@@ -56,21 +71,119 @@ const SCHEMA: &[&str] = &[
         work_order_id VARCHAR(32) NOT NULL, n INT NOT NULL, agent VARCHAR(32) NOT NULL,
         line LONGTEXT NOT NULL, captured_at VARCHAR(40) NOT NULL,
         PRIMARY KEY (work_order_id, n))",
+    "CREATE TABLE tool_calls (
+        tool_call_id VARCHAR(32) PRIMARY KEY, work_order_id VARCHAR(32) NOT NULL,
+        session_id VARCHAR(255) NULL, tool VARCHAR(64) NOT NULL, arguments JSON NOT NULL,
+        result LONGTEXT NULL, error TEXT NULL, started_at VARCHAR(40) NOT NULL,
+        duration_ms DOUBLE NOT NULL)",
 ];
 
 fn dolt_error(message: impl Into<String>) -> LoopEnd {
     LoopEnd::failed("dolt_error", message)
 }
 
-/// One `dolt sql-server` for this process, and one connection to it.
+/// Who makes a store call: one of the twelve steps, `agent` for a tool call of the agent, or
+/// `loop` for a call the loop makes outside any step. Every store event names it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Station {
+    pub name: String,
+    pub prompt_id: String,
+    pub pass: i64,
+    pub work_order_id: Option<String>,
+    pub tool_call_id: Option<String>,
+}
+
+impl Station {
+    pub fn new(name: &str, prompt_id: &str, pass: i64, work_order_id: Option<String>) -> Self {
+        Station {
+            name: name.to_string(),
+            prompt_id: prompt_id.to_string(),
+            pass,
+            work_order_id,
+            tool_call_id: None,
+        }
+    }
+}
+
+/// One store row as JSON, by column. A JSON column is its value, a boolean column is a boolean,
+/// and a number column is a number.
+fn row_json(row: &Row) -> Value {
+    let mut object = Map::new();
+    for (index, column) in row.columns_ref().iter().enumerate() {
+        let kind = column.column_type();
+        let value = match row.as_ref(index) {
+            None | Some(Sql::NULL) => Value::Null,
+            Some(Sql::Int(n)) if kind == ColumnType::MYSQL_TYPE_TINY => Value::Bool(*n != 0),
+            Some(Sql::Int(n)) => json!(n),
+            Some(Sql::UInt(n)) => json!(n),
+            Some(Sql::Float(n)) => json!(n),
+            Some(Sql::Double(n)) => json!(n),
+            Some(Sql::Bytes(bytes)) => {
+                let text = String::from_utf8_lossy(bytes).into_owned();
+                match kind {
+                    ColumnType::MYSQL_TYPE_JSON => {
+                        serde_json::from_str(&text).unwrap_or(Value::String(text))
+                    }
+                    ColumnType::MYSQL_TYPE_TINY => Value::Bool(text == "1"),
+                    ColumnType::MYSQL_TYPE_LONG
+                    | ColumnType::MYSQL_TYPE_LONGLONG
+                    | ColumnType::MYSQL_TYPE_SHORT
+                    | ColumnType::MYSQL_TYPE_INT24 => text
+                        .parse::<i64>()
+                        .map(Value::from)
+                        .unwrap_or(Value::String(text)),
+                    ColumnType::MYSQL_TYPE_DOUBLE
+                    | ColumnType::MYSQL_TYPE_FLOAT
+                    | ColumnType::MYSQL_TYPE_NEWDECIMAL => text
+                        .parse::<f64>()
+                        .map(Value::from)
+                        .unwrap_or(Value::String(text)),
+                    _ => Value::String(text),
+                }
+            }
+            Some(other) => Value::String(other.as_sql(true).trim_matches('\'').to_string()),
+        };
+        object.insert(column.name_str().into_owned(), value);
+    }
+    Value::Object(object)
+}
+
+/// A JSON value as a statement parameter. An array or an object is a JSON column's text.
+fn param(value: &Value) -> Sql {
+    match value {
+        Value::Null => Sql::NULL,
+        Value::Bool(b) => Sql::Int(i64::from(*b)),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => Sql::Int(i),
+            None => Sql::Double(n.as_f64().unwrap_or_default()),
+        },
+        Value::String(s) => Sql::from(s.as_str()),
+        other => Sql::from(other.to_string()),
+    }
+}
+
+fn columns(row: &Value) -> &Map<String, Value> {
+    row.as_object().expect("a row is a JSON object")
+}
+
+fn key_text(row: &Value, key: &str) -> String {
+    match &row[key] {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// One `dolt sql-server` for this process, one connection to it, and the recorder that prints
+/// each read and write.
 pub struct Store {
     root: PathBuf,
     server: Mutex<Child>,
     connection: Mutex<Conn>,
+    recorder: Arc<Recorder>,
 }
 
 impl Store {
-    pub fn open(root: &Path) -> Result<Store> {
+    pub fn open(root: &Path, recorder: Arc<Recorder>) -> Result<Store> {
         let data_dir = root.join("data");
         let dolt_root = root.join("dolt-root");
         fs::create_dir_all(&data_dir).map_err(|e| dolt_error(e.to_string()))?;
@@ -117,13 +230,14 @@ impl Store {
             root: root.to_path_buf(),
             server: Mutex::new(server),
             connection: Mutex::new(connection),
+            recorder,
         };
         store.execute(&format!("CREATE DATABASE IF NOT EXISTS {DATABASE}"), ())?;
         store.execute(&format!("USE {DATABASE}"), ())?;
         for statement in SCHEMA {
             store.execute(statement, ())?;
         }
-        store.commit("The tables of Knowledge, Truth, work orders, and sessions")?;
+        store.commit("The tables of Knowledge, Truth, work orders, sessions, and tool calls")?;
         Ok(store)
     }
 
@@ -131,31 +245,132 @@ impl Store {
         &self.root
     }
 
-    pub fn execute<P: Into<Params>>(&self, sql: &str, params: P) -> Result<()> {
+    /// A statement that touches no row: a table, a database, a commit.
+    fn execute<P: Into<Params>>(&self, sql: &str, params: P) -> Result<()> {
         let mut connection = self.connection.lock().unwrap();
         connection
             .exec_drop(sql, params)
             .map_err(|e| dolt_error(format!("{e}: {}", head(sql))))
     }
 
-    pub fn query<P: Into<Params>>(&self, sql: &str, params: P) -> Result<Vec<Row>> {
+    fn rows<P: Into<Params>>(&self, sql: &str, params: P) -> Result<Vec<Row>> {
         let mut connection = self.connection.lock().unwrap();
         connection
             .exec(sql, params)
             .map_err(|e| dolt_error(format!("{e}: {}", head(sql))))
     }
 
-    fn count(&self, sql: &str) -> Result<i64> {
-        let rows = self.query(sql, ())?;
-        Ok(rows
+    fn read_event(&self, at: &Station, table: &str, ids: Vec<String>) {
+        self.recorder.emit(Event::StoreRead(StoreRead {
+            prompt_id: at.prompt_id.clone(),
+            pass: at.pass,
+            station: at.name.clone(),
+            work_order_id: at.work_order_id.clone(),
+            tool_call_id: at.tool_call_id.clone(),
+            table: table.to_string(),
+            ids,
+        }));
+    }
+
+    fn write_event(&self, at: &Station, table: &str, operation: &str, rows: Vec<Value>) {
+        self.recorder.emit(Event::StoreWrite(StoreWrite {
+            prompt_id: at.prompt_id.clone(),
+            pass: at.pass,
+            station: at.name.clone(),
+            work_order_id: at.work_order_id.clone(),
+            tool_call_id: at.tool_call_id.clone(),
+            table: table.to_string(),
+            operation: operation.to_string(),
+            rows,
+        }));
+    }
+
+    /// Read rows of one table, each as JSON. The event names the value of `key` in each row.
+    pub fn select<P: Into<Params>>(
+        &self,
+        at: &Station,
+        table: &str,
+        key: &str,
+        sql: &str,
+        params: P,
+    ) -> Result<Vec<Value>> {
+        let rows: Vec<Value> = self.rows(sql, params)?.iter().map(row_json).collect();
+        self.read_event(at, table, rows.iter().map(|r| key_text(r, key)).collect());
+        Ok(rows)
+    }
+
+    /// Count rows of one table. The event names no row.
+    pub fn count(&self, at: &Station, table: &str, sql: &str) -> Result<i64> {
+        let rows = self.rows(sql, ())?;
+        let n = rows
             .first()
             .and_then(|row| row.get::<i64, _>(0))
-            .unwrap_or(0))
+            .unwrap_or(0);
+        self.read_event(at, table, vec![]);
+        Ok(n)
+    }
+
+    /// Insert rows, each a JSON object of its columns. The event holds each row as written.
+    pub fn insert(&self, at: &Station, table: &str, rows: Vec<Value>) -> Result<()> {
+        let mut written = vec![];
+        for row in rows {
+            let names: Vec<&String> = columns(&row).keys().collect();
+            let sql = format!(
+                "INSERT INTO {table} ({}) VALUES ({})",
+                names
+                    .iter()
+                    .map(|n| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                vec!["?"; names.len()].join(", ")
+            );
+            let params = Params::Positional(columns(&row).values().map(param).collect());
+            if let Err(error) = self.execute(&sql, params) {
+                if !written.is_empty() {
+                    self.write_event(at, table, "insert", written);
+                }
+                return Err(error);
+            }
+            written.push(row);
+        }
+        if !written.is_empty() {
+            self.write_event(at, table, "insert", written);
+        }
+        Ok(())
+    }
+
+    /// Set columns of the rows a key names. The event holds each row whole, as it stands after
+    /// the write, read back by its key.
+    pub fn update(&self, at: &Station, table: &str, set: Value, key: Value) -> Result<()> {
+        let set = columns(&set);
+        let key = columns(&key);
+        let assignments: Vec<String> = set.keys().map(|n| format!("{n} = ?")).collect();
+        let conditions: Vec<String> = key.keys().map(|n| format!("{n} = ?")).collect();
+        let mut params: Vec<Sql> = set.values().map(param).collect();
+        params.extend(key.values().map(param));
+        self.execute(
+            &format!(
+                "UPDATE {table} SET {} WHERE {}",
+                assignments.join(", "),
+                conditions.join(" AND ")
+            ),
+            Params::Positional(params),
+        )?;
+        let rows: Vec<Value> = self
+            .rows(
+                &format!("SELECT * FROM {table} WHERE {}", conditions.join(" AND ")),
+                Params::Positional(key.values().map(param).collect()),
+            )?
+            .iter()
+            .map(row_json)
+            .collect();
+        self.write_event(at, table, "update", rows);
+        Ok(())
     }
 
     /// One Dolt commit of every change. It returns the commit hash.
     pub fn commit(&self, message: &str) -> Result<String> {
-        let rows = self.query(
+        let rows = self.rows(
             "CALL DOLT_COMMIT('-A', '--allow-empty', '-m', ?, '--author', ?)",
             (message, AUTHOR),
         )?;
@@ -163,10 +378,6 @@ impl Store {
             .first()
             .and_then(|row| row.get::<String, _>(0))
             .unwrap_or_default())
-    }
-
-    pub fn commit_count(&self) -> Result<i64> {
-        self.count("SELECT COUNT(*) FROM dolt_log")
     }
 
     pub fn close(&self) {
@@ -190,197 +401,202 @@ impl Store {
 
     // Knowledge.
 
-    pub fn knowledge_size(&self) -> Result<i64> {
-        self.count("SELECT COUNT(*) FROM information")
+    pub fn knowledge_size(&self, at: &Station) -> Result<i64> {
+        self.count(at, "information", "SELECT COUNT(*) FROM information")
     }
 
-    pub fn add_records(&self, records: &[Record], prompt_id: &str, pass: i64) -> Result<()> {
-        let start = self.knowledge_size()?;
-        for (offset, r) in records.iter().enumerate() {
-            self.execute(
-                "INSERT INTO information VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                Params::Positional(vec![
-                    r.record_id.clone().into(),
-                    (start + offset as i64).into(),
-                    prompt_id.into(),
-                    pass.into(),
-                    r.work_order_id.clone().into(),
-                    r.principal.clone().into(),
-                    r.channel.clone().into(),
-                    r.label.clone().into(),
-                    r.content.clone().into(),
-                    sha256(&r.content).into(),
-                    r.received_at.clone().into(),
-                ]),
-            )?;
+    /// Append records to Knowledge, in the prompt and the pass of the station.
+    pub fn add_records(&self, records: &[Record], at: &Station) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let start = self.knowledge_size(at)?;
+        let rows = records
+            .iter()
+            .enumerate()
+            .map(|(offset, r)| {
+                json!({
+                    "record_id": r.record_id,
+                    "seq": start + offset as i64,
+                    "prompt_id": at.prompt_id,
+                    "pass": at.pass,
+                    "work_order_id": r.work_order_id,
+                    "principal": r.principal,
+                    "channel": r.channel,
+                    "label": r.label,
+                    "content": r.content,
+                    "content_sha256": sha256(&r.content),
+                    "received_at": r.received_at,
+                })
+            })
+            .collect();
+        self.insert(at, "information", rows)
     }
 
-    pub fn add_components(&self, components: &[Component], pass: i64, form: &str) -> Result<()> {
-        for c in components {
-            self.execute(
-                "INSERT INTO components VALUES (?,?,?,?,?,?,?,?)",
-                Params::Positional(vec![
-                    c.component_id.clone().into(),
-                    c.record_id.clone().into(),
-                    pass.into(),
-                    c.kind.clone().into(),
-                    c.text.clone().into(),
-                    c.principal.clone().into(),
-                    c.valid_until.clone().into(),
-                    form.into(),
-                ]),
-            )?;
-        }
-        Ok(())
+    pub fn add_components(&self, components: &[Component], form: &str, at: &Station) -> Result<()> {
+        let rows = components
+            .iter()
+            .map(|c| {
+                json!({
+                    "component_id": c.component_id,
+                    "record_id": c.record_id,
+                    "pass": at.pass,
+                    "kind": c.kind,
+                    "text": c.text,
+                    "principal": c.principal,
+                    "valid_until": c.valid_until,
+                    "form": form,
+                })
+            })
+            .collect();
+        self.insert(at, "components", rows)
     }
 
-    pub fn records(&self) -> Result<Vec<Record>> {
-        let rows = self.query(
+    pub fn records(&self, at: &Station) -> Result<Vec<Record>> {
+        let rows = self.select(
+            at,
+            "information",
+            "record_id",
             "SELECT record_id, principal, channel, label, content, work_order_id, received_at \
              FROM information ORDER BY seq",
             (),
         )?;
-        Ok(rows
-            .into_iter()
-            .map(|row| Record {
-                record_id: text(&row, "record_id"),
-                principal: optional(&row, "principal"),
-                channel: optional(&row, "channel"),
-                label: text(&row, "label"),
-                content: text(&row, "content"),
-                work_order_id: optional(&row, "work_order_id"),
-                received_at: text(&row, "received_at"),
-            })
-            .collect())
+        Ok(rows.into_iter().map(typed).collect())
     }
 
-    pub fn components(&self, ids: &[String]) -> Result<Vec<Component>> {
+    pub fn components(&self, ids: &[String], at: &Station) -> Result<Vec<Component>> {
         if ids.is_empty() {
             return Ok(vec![]);
         }
         let marks = vec!["?"; ids.len()].join(",");
-        let rows = self.query(
+        let rows = self.select(
+            at,
+            "components",
+            "component_id",
             &format!(
                 "SELECT component_id, record_id, kind, text, principal, valid_until \
                  FROM components WHERE component_id IN ({marks})"
             ),
             Params::Positional(ids.iter().map(|i| Sql::from(i.as_str())).collect()),
         )?;
-        Ok(rows
-            .into_iter()
-            .map(|row| Component {
-                component_id: text(&row, "component_id"),
-                record_id: text(&row, "record_id"),
-                kind: text(&row, "kind"),
-                text: text(&row, "text"),
-                principal: optional(&row, "principal"),
-                valid_until: optional(&row, "valid_until"),
-            })
-            .collect())
+        Ok(rows.into_iter().map(typed).collect())
     }
 
     // The Truth.
 
-    pub fn current_statements(&self) -> Result<Vec<Statement>> {
-        let rows = self.query(
+    pub fn current_statements(&self, at: &Station) -> Result<Vec<Statement>> {
+        let rows = self.select(
+            at,
+            "statements",
+            "statement_id",
             "SELECT statement_id, version, kind, status, text, support, observed, revision, \
              valid_until, note FROM statements WHERE current = TRUE ORDER BY statement_id",
             (),
         )?;
-        Ok(rows.into_iter().map(|row| statement(&row)).collect())
+        Ok(rows.into_iter().map(typed).collect())
     }
 
-    pub fn revision_count(&self) -> Result<i64> {
-        self.count("SELECT COUNT(*) FROM revisions")
+    pub fn revision_count(&self, at: &Station) -> Result<i64> {
+        self.count(at, "revisions", "SELECT COUNT(*) FROM revisions")
     }
 
     /// Close the versions that end, add the new ones, record the rejections, and commit.
-    #[allow(clippy::too_many_arguments)]
     pub fn write_revision(
         &self,
         revision: i64,
-        prompt_id: &str,
-        pass: i64,
         new_versions: &[Statement],
         closed: &[(String, i64)],
-        rejected: &[(serde_json::Value, String)],
+        rejected: &[(Value, String)],
         downgraded: i64,
+        at: &Station,
     ) -> Result<String> {
         for (statement_id, version) in closed {
-            self.execute(
-                "UPDATE statements SET current = FALSE WHERE statement_id = ? AND version = ?",
-                (statement_id.as_str(), *version),
+            self.update(
+                at,
+                "statements",
+                json!({"current": false}),
+                json!({"statement_id": statement_id, "version": version}),
             )?;
         }
-        for s in new_versions {
-            let current = s.status != "superseded" && s.status != "retired";
-            self.execute(
-                "INSERT INTO statements VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                Params::Positional(vec![
-                    s.statement_id.clone().into(),
-                    s.version.into(),
-                    s.revision.into(),
-                    s.kind.clone().into(),
-                    s.status.clone().into(),
-                    s.text.clone().into(),
-                    serde_json::to_string(&s.support).unwrap().into(),
-                    s.observed.into(),
-                    s.valid_until.clone().into(),
-                    s.note.clone().into(),
-                    current.into(),
-                ]),
-            )?;
-        }
-        for (n, (operation, reason)) in rejected.iter().enumerate() {
-            self.execute(
-                "INSERT INTO rejections VALUES (?,?,?,?)",
-                (revision, n as i64, operation.to_string(), reason.as_str()),
-            )?;
-        }
-        self.execute(
-            "INSERT INTO revisions VALUES (?,?,?,?,?,?,?)",
-            Params::Positional(vec![
-                revision.into(),
-                prompt_id.into(),
-                pass.into(),
-                (new_versions.len() as i64).into(),
-                (rejected.len() as i64).into(),
-                downgraded.into(),
-                now().into(),
-            ]),
+        let versions = new_versions
+            .iter()
+            .map(|s| {
+                json!({
+                    "statement_id": s.statement_id,
+                    "version": s.version,
+                    "revision": s.revision,
+                    "kind": s.kind,
+                    "status": s.status,
+                    "text": s.text,
+                    "support": s.support,
+                    "observed": s.observed,
+                    "valid_until": s.valid_until,
+                    "note": s.note,
+                    "current": s.status != "superseded" && s.status != "retired",
+                })
+            })
+            .collect();
+        self.insert(at, "statements", versions)?;
+        let rejections = rejected
+            .iter()
+            .enumerate()
+            .map(|(n, (operation, reason))| {
+                json!({"revision": revision, "n": n, "operation": operation, "reason": reason})
+            })
+            .collect();
+        self.insert(at, "rejections", rejections)?;
+        self.insert(
+            at,
+            "revisions",
+            vec![json!({
+                "revision": revision,
+                "prompt_id": at.prompt_id,
+                "pass": at.pass,
+                "applied": new_versions.len(),
+                "rejected": rejected.len(),
+                "downgraded": downgraded,
+                "created_at": now(),
+            })],
         )?;
         self.commit(&format!("Truth revision {revision}"))
     }
 
-    // Work orders and sessions.
+    // Work orders, sessions, and tool calls.
 
-    pub fn add_work_order(&self, order: &WorkOrder, prompt_id: &str, pass: i64) -> Result<()> {
-        self.execute(
-            "INSERT INTO work_orders VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            Params::Positional(vec![
-                order.work_order_id.clone().into(),
-                prompt_id.into(),
-                pass.into(),
-                order.goal.clone().into(),
-                order.done_condition.clone().into(),
-                order.action_class.clone().into(),
-                order.confidence.into(),
-                serde_json::to_string(&order.reason).unwrap().into(),
-                serde_json::to_string(&order.constraints).unwrap().into(),
-                order.brief_dir.clone().into(),
-                Sql::NULL,
-                Sql::NULL,
-                now().into(),
-            ]),
+    pub fn add_work_order(&self, order: &WorkOrder, at: &Station) -> Result<()> {
+        self.insert(
+            at,
+            "work_orders",
+            vec![json!({
+                "work_order_id": order.work_order_id,
+                "prompt_id": at.prompt_id,
+                "pass": at.pass,
+                "goal": order.goal,
+                "done_condition": order.done_condition,
+                "action_class": order.action_class,
+                "confidence": order.confidence,
+                "reason": order.reason,
+                "constraints_list": order.constraints,
+                "brief_dir": order.brief_dir,
+                "brief": null,
+                "brief_tokens": null,
+                "created_at": now(),
+            })],
         )
     }
 
-    pub fn set_brief(&self, work_order_id: &str, brief: &str, tokens: usize) -> Result<()> {
-        self.execute(
-            "UPDATE work_orders SET brief = ?, brief_tokens = ? WHERE work_order_id = ?",
-            (brief, tokens as i64, work_order_id),
+    pub fn set_brief(
+        &self,
+        work_order_id: &str,
+        brief: &str,
+        tokens: usize,
+        at: &Station,
+    ) -> Result<()> {
+        self.update(
+            at,
+            "work_orders",
+            json!({"brief": brief, "brief_tokens": tokens}),
+            json!({"work_order_id": work_order_id}),
         )
     }
 
@@ -390,12 +606,25 @@ impl Store {
         n: i64,
         agent: &str,
         line: &str,
+        at: &Station,
     ) -> Result<()> {
-        self.execute(
-            "INSERT INTO session_events VALUES (?,?,?,?,?)",
-            (work_order_id, n, agent, line, now()),
+        self.insert(
+            at,
+            "session_events",
+            vec![json!({
+                "work_order_id": work_order_id,
+                "n": n,
+                "agent": agent,
+                "line": line,
+                "captured_at": now(),
+            })],
         )
     }
+}
+
+/// A row read as JSON, as the value of the type that holds it.
+fn typed<T: serde::de::DeserializeOwned>(row: Value) -> T {
+    serde_json::from_value(row).expect("a row of the store has the fields of its value")
 }
 
 impl Drop for Store {
@@ -434,41 +663,4 @@ fn free_port() -> std::io::Result<u16> {
 
 fn head(sql: &str) -> String {
     sql.to_string()
-}
-
-/// A text column. A JSON or text column may come back as bytes.
-fn text(row: &Row, column: &str) -> String {
-    optional(row, column).unwrap_or_default()
-}
-
-fn optional(row: &Row, column: &str) -> Option<String> {
-    match row.get_opt::<Sql, _>(column)?.ok()? {
-        Sql::NULL => None,
-        Sql::Bytes(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-        other => Some(other.as_sql(true).trim_matches('\'').to_string()),
-    }
-}
-
-fn integer(row: &Row, column: &str) -> i64 {
-    match row.get_opt::<Sql, _>(column).and_then(|v| v.ok()) {
-        Some(Sql::Int(n)) => n,
-        Some(Sql::UInt(n)) => n as i64,
-        Some(Sql::Bytes(bytes)) => String::from_utf8_lossy(&bytes).parse().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-fn statement(row: &Row) -> Statement {
-    Statement {
-        statement_id: text(row, "statement_id"),
-        version: integer(row, "version"),
-        kind: text(row, "kind"),
-        status: text(row, "status"),
-        text: text(row, "text"),
-        support: serde_json::from_str(&text(row, "support")).unwrap_or_default(),
-        observed: integer(row, "observed") != 0,
-        revision: integer(row, "revision"),
-        valid_until: optional(row, "valid_until"),
-        note: optional(row, "note"),
-    }
 }

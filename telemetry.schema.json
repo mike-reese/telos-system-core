@@ -41,6 +41,22 @@
         "properties": {
           "event": {
             "type": "string",
+            "const": "step_started"
+          },
+          "payload": {
+            "$ref": "#/$defs/StepStarted"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
             "const": "step"
           },
           "payload": {
@@ -89,6 +105,22 @@
         "properties": {
           "event": {
             "type": "string",
+            "const": "agent_started"
+          },
+          "payload": {
+            "$ref": "#/$defs/AgentStarted"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
             "const": "agent_action"
           },
           "payload": {
@@ -109,6 +141,38 @@
           },
           "payload": {
             "$ref": "#/$defs/AgentEnded"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "store_read"
+          },
+          "payload": {
+            "$ref": "#/$defs/StoreRead"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "store_write"
+          },
+          "payload": {
+            "$ref": "#/$defs/StoreWrite"
           }
         },
         "required": [
@@ -219,6 +283,37 @@
           "content_type",
           "response_chars",
           "duration_ms"
+        ]
+      },
+      "StepStarted": {
+        "description": "A step began. Its `step` record ends it.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "pass": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "step": {
+            "type": "string"
+          },
+          "form": {
+            "type": "string"
+          },
+          "work_order_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "prompt_id",
+          "pass",
+          "step",
+          "form"
         ]
       },
       "StepRecord": {
@@ -388,6 +483,31 @@
           "tokens"
         ]
       },
+      "AgentStarted": {
+        "description": "The agent tool starts one work order. Its `agent_ended` record ends it.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "pass": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "work_order_id": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt_id",
+          "pass",
+          "work_order_id",
+          "agent"
+        ]
+      },
       "AgentActionRecord": {
         "description": "One thing the agent did.",
         "type": "object",
@@ -463,6 +583,13 @@
           "agent": {
             "type": "string"
           },
+          "session_id": {
+            "description": "The tool's own id of the session: claude's session id, or codex's thread id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "stop_reason": {
             "type": "string"
           },
@@ -514,6 +641,103 @@
           "usage",
           "final_message",
           "stderr"
+        ]
+      },
+      "StoreRead": {
+        "description": "One read of the store, by the station that made it.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "pass": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "station": {
+            "description": "A step, `agent` for a tool call, or `loop` for the loop between steps.",
+            "type": "string"
+          },
+          "work_order_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_call_id": {
+            "description": "The tool call that made the read, for the station `agent`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "table": {
+            "type": "string"
+          },
+          "ids": {
+            "description": "The ids of the rows the read returned; empty for a count.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "prompt_id",
+          "pass",
+          "station",
+          "table",
+          "ids"
+        ]
+      },
+      "StoreWrite": {
+        "description": "One write to the store, by the station that made it, with each row whole.",
+        "type": "object",
+        "properties": {
+          "prompt_id": {
+            "type": "string"
+          },
+          "pass": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "station": {
+            "description": "A step, `agent` for a tool call, or `loop` for the loop between steps.",
+            "type": "string"
+          },
+          "work_order_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_call_id": {
+            "description": "The tool call that made the write, for the station `agent`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "table": {
+            "type": "string"
+          },
+          "operation": {
+            "description": "`insert` or `update`.",
+            "type": "string"
+          },
+          "rows": {
+            "description": "Each row as it stands after the write, every column.",
+            "type": "array",
+            "items": true
+          }
+        },
+        "required": [
+          "prompt_id",
+          "pass",
+          "station",
+          "table",
+          "operation",
+          "rows"
         ]
       },
       "PromptEnded": {

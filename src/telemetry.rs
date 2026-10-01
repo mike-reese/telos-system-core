@@ -4,8 +4,9 @@
 //! payload, checked against the contract's schemas before it is written. The process does not
 //! know where its stdout goes, and nothing else in it writes there: logs go to stderr, and every
 //! process it starts gets its own stdout. The events and the measurements are types
-//! (`events.rs`). Each step call becomes one `step` record: what the step read, what it
-//! produced, its model calls with their exact prompts and replies, and its time. The
+//! (`events.rs`). Each step call begins with one `step_started` record and ends with one `step`
+//! record: what the step read, what it produced, its model calls with their exact prompts and
+//! replies, and its time. The
 //! measurements carry running totals: tokens and seconds by step and in total, and the counts
 //! of the loop. Before each terminal the recorder writes the four core measurements.
 
@@ -19,14 +20,17 @@ use serde_json::{Value, json};
 use crate::composition::Deadline;
 use crate::contract;
 use crate::errors::{LoopEnd, Result};
-use crate::events::{AGENT, CORE, Event, Measure, StepRecord};
+use crate::events::{AGENT, CORE, Event, Measure, StepRecord, StepStarted};
 use crate::model::{ModelCall, Usage};
+use crate::store::Station;
 use crate::values::now;
 
 pub use crate::events::{MODEL_STEPS, STEPS, measurements};
 
 /// What one step call knows of its surroundings, and what it reports back.
 pub struct StepContext {
+    /// The step: the station of every store call the step makes.
+    pub step: &'static str,
     pub prompt_id: String,
     pub pass: i64,
     pub work_order_id: Option<String>,
@@ -40,12 +44,14 @@ pub struct StepContext {
 
 impl StepContext {
     pub fn new(
+        step: &'static str,
         prompt_id: &str,
         pass: i64,
         work_order_id: Option<String>,
         deadline: Arc<Deadline>,
     ) -> Self {
         StepContext {
+            step,
             prompt_id: prompt_id.to_string(),
             pass,
             work_order_id,
@@ -59,6 +65,16 @@ impl StepContext {
     /// The time left, or the end of the loop when none is left.
     pub fn time_left(&self) -> Result<f64> {
         self.deadline.check()
+    }
+
+    /// The station of the step's store calls.
+    pub fn station(&self) -> Station {
+        Station::new(
+            self.step,
+            &self.prompt_id,
+            self.pass,
+            self.work_order_id.clone(),
+        )
     }
 }
 
@@ -154,7 +170,8 @@ impl Recorder {
         );
     }
 
-    /// Run one step and write its record, also when the step ends the loop.
+    /// Run one step: its `step_started` record, the step, and its `step` record, also when the
+    /// step ends the loop.
     pub fn step<T>(
         &self,
         step: &'static str,
@@ -162,6 +179,13 @@ impl Recorder {
         context: &mut StepContext,
         run: impl FnOnce(&mut StepContext) -> Result<T>,
     ) -> Result<T> {
+        self.emit(Event::StepStarted(StepStarted {
+            prompt_id: self.prompt_id(),
+            pass: context.pass,
+            step: step.to_string(),
+            form: form.to_string(),
+            work_order_id: context.work_order_id.clone(),
+        }));
         let started = Instant::now();
         let result = run(context);
         let seconds = started.elapsed().as_secs_f64();

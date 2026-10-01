@@ -1,10 +1,12 @@
 //! The commands of telos-system-core.
 //!
-//! `catalog` prints the system catalog and exits; it starts nothing and calls no model.
-//! `serve` builds the system from the configuration file and starts the front; its records go
-//! to stdout, and once the front is bound it writes `ready` as the first of them. A
-//! configuration that does not build ends the command with exit code 2. `inspect` reports what
-//! each step read and what the agent read, from a file of the records.
+//! `catalog` prints the system catalog and exits; it starts nothing and calls no model. `view
+//! <name>` prints one view the catalog declares, one HTML document, the same way. `serve` builds
+//! the system from the configuration file and starts the front; its records go to stdout, and
+//! once the front is bound it writes `ready` as the first of them. A configuration that does not
+//! build ends the command with exit code 2. `inspect` reports what each step read and what the
+//! agent read, from a file of the records. `tools` is the knowledge tools' server over stdio,
+//! which the agent tool starts; its stdout is the agent tool's pipe.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,7 +17,7 @@ use clap::{Parser, Subcommand};
 
 use telos_system_core::composition::build_system;
 use telos_system_core::telemetry::Recorder;
-use telos_system_core::{inspect, registry, server};
+use telos_system_core::{inspect, knowledge, registry, server, views};
 
 #[derive(Parser)]
 #[command(
@@ -31,6 +33,13 @@ struct Cli {
 enum Commands {
     /// Print the system catalog.
     Catalog,
+    /// Print one view the catalog declares: one HTML document.
+    View { name: String },
+    /// The knowledge tools over stdio: each line to the socket, each reply back.
+    Tools {
+        #[arg(long)]
+        socket: PathBuf,
+    },
     /// Build the system and start the front. The records go to stdout.
     Serve {
         #[arg(long)]
@@ -79,6 +88,12 @@ fn print_catalog() {
     );
 }
 
+/// The view command's one output.
+#[allow(clippy::disallowed_macros)]
+fn print_view(document: &str) {
+    print!("{document}");
+}
+
 fn refuse(message: String) -> ExitCode {
     eprintln!("telos-system-core: {message}");
     ExitCode::from(2)
@@ -90,6 +105,17 @@ fn main() -> ExitCode {
             print_catalog();
             ExitCode::SUCCESS
         }
+        Commands::View { name } => match views::document(&name) {
+            Some(document) => {
+                print_view(document);
+                ExitCode::SUCCESS
+            }
+            None => refuse(format!("there is no view {name:?}")),
+        },
+        Commands::Tools { socket } => match knowledge::relay(&socket) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => refuse(format!("tools --socket {}: {error}", socket.display())),
+        },
         Commands::Serve {
             config,
             workspace_dir,

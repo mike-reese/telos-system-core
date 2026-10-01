@@ -415,9 +415,10 @@ impl TruthCommit for Commit {
         operations: &[Value],
         components: &[Component],
     ) -> Result<Vec<Statement>> {
+        let at = cx.station();
         let mut current: BTreeMap<String, Statement> = self
             .store
-            .current_statements()?
+            .current_statements(&at)?
             .into_iter()
             .map(|s| (s.statement_id.clone(), s))
             .collect();
@@ -432,10 +433,10 @@ impl TruthCommit for Commit {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
-        for component in self.store.components(&cited)? {
+        for component in self.store.components(&cited, &at)? {
             known.insert(component.component_id.clone(), component);
         }
-        let revision = self.store.revision_count()? + 1;
+        let revision = self.store.revision_count(&at)? + 1;
         let (mut new_versions, mut closed, mut rejected) = (vec![], vec![], vec![]);
         let mut downgraded = 0;
         for op in operations {
@@ -513,12 +514,11 @@ impl TruthCommit for Commit {
         }
         let commit = self.store.write_revision(
             revision,
-            &cx.prompt_id,
-            cx.pass,
             &new_versions,
             &closed,
             &rejected,
             downgraded,
+            &at,
         )?;
         cx.read = json!({"operations": operations.len(), "component_ids": known.keys().collect::<std::collections::BTreeSet<_>>()});
         cx.produced = json!({

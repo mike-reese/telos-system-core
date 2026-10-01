@@ -14,6 +14,8 @@ pub const ENVIRONMENT: &str = "environment";
 pub const SUBMISSION: &str = "submission";
 pub const REPORT: &str = "report";
 pub const CAPTURE: &str = "capture";
+/// What the agent added through its knowledge tools.
+pub const TOOL: &str = "tool";
 
 /// The kinds of an interpreted part. `unknown` is the kind of an uninterpreted record.
 pub const COMPONENT_KINDS: &[&str] = &[

@@ -1,8 +1,10 @@
-//! The registry: each slot, each form, each control value, and the catalog derived from them.
+//! The registry: each slot, each form, each control value, each view, and the catalog derived
+//! from them.
 //!
 //! A form exists when it is one entry here. Nothing else declares a form. Each slot has a
 //! `null_form` and one standard form. The first value of each control is the one that makes no
-//! model call and needs no login.
+//! model call and needs no login. A view exists when it is one entry of `VIEWS`, and `view
+//! <name>` prints it.
 
 use serde_json::{Value, json};
 
@@ -30,7 +32,7 @@ pub struct FormSpec {
 
 pub struct SlotSpec {
     pub name: &'static str,
-    /// `learned` or `mechanical`.
+    /// `learned` or `mechanical` for a step; `agent` for the slot of the inner loop.
     pub kind: &'static str,
     pub description: &'static str,
     pub forms: &'static [FormSpec],
@@ -240,6 +242,34 @@ pub const SLOTS: &[SlotSpec] = &[
             ),
         ],
     },
+    SlotSpec {
+        name: "agent_tools",
+        kind: "agent",
+        description: "The tools the agent gets from the system while it works.",
+        forms: &[
+            null("The agent gets no tools from the system: the plain agent."),
+            standard(
+                "knowledge",
+                "Three tools on the store: read one item with its links, discover every item and link, and add a record of information.",
+                &[],
+                false,
+            ),
+        ],
+    },
+];
+
+/// The views: pages the image prints with `view <name>` that draw the system's own records.
+pub const VIEWS: &[(&str, &str, &str)] = &[
+    (
+        "loop",
+        "The loop",
+        "One pass as a ring of the twelve steps and the agent: the station that runs now, and each station's last record.",
+    ),
+    (
+        "knowledge",
+        "The knowledge graph",
+        "Records, parts, statements, and work orders with their links: filled by the reads that chose them, ringed by every read and write.",
+    ),
 ];
 
 /// The permitted values of each control. The first value of each is the one the catalog's
@@ -322,5 +352,8 @@ pub fn catalog() -> Value {
             json!(values.iter().map(|(name, description)| json!({"name": name, "description": description})).collect::<Vec<_>>()),
         )).collect::<serde_json::Map<_, _>>(),
         "measurements": measurements(),
+        "views": VIEWS.iter().map(|(name, title, description)| json!({
+            "name": name, "title": title, "description": description,
+        })).collect::<Vec<_>>(),
     })
 }

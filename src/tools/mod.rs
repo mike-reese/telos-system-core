@@ -1,7 +1,8 @@
 //! The agent tools. Each is one adapter, chosen by the control `agent_harness` in the
 //! composition root, the way a form is chosen for a slot. An adapter holds all that differs from
 //! one tool to another: the command of a work order and of a model call, the event stream it
-//! writes, the actions and the last message in that stream, and its own session file.
+//! writes, the actions and the last message in that stream, its own session file, and the flags
+//! that give a work order the system's tool server.
 //!
 //! The token counts come from the tool's session file. The tool writes it while it works, so a
 //! session the time limit ended still reports what it spent up to its last response. The counts
@@ -36,6 +37,15 @@ pub enum Mode {
     Call,
 }
 
+/// The system's tool server as an agent tool starts it: the server `name`, which is `command`
+/// run with `args` and speaks MCP on its stdin and stdout.
+#[derive(Debug, Clone)]
+pub struct ToolServerCommand {
+    pub name: String,
+    pub command: PathBuf,
+    pub args: Vec<String>,
+}
+
 /// The controls every command of a tool reads.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -50,14 +60,22 @@ pub trait AgentTool: Send + Sync {
     /// The value of the control `agent_harness` that selects this tool.
     fn name(&self) -> &'static str;
     /// The command of one run in `directory`. A tool that writes its last message to a file
-    /// writes it to `last_message`.
+    /// writes it to `last_message`. `tool_flags` are the flags of `tool_flags`, or none.
     fn command(
         &self,
         mode: Mode,
         settings: &Settings,
         directory: &Path,
         last_message: &Path,
+        tool_flags: &[String],
     ) -> Command;
+    /// The flags that give a work order the system's tool server. A tool that reads its servers
+    /// from a file gets the file written into `scratch`.
+    fn tool_flags(
+        &self,
+        server: &ToolServerCommand,
+        scratch: &Path,
+    ) -> std::io::Result<Vec<String>>;
     /// The text on stdin: the brief of a work order, or the prompt of a call.
     fn input(&self, mode: Mode, text: &str) -> String;
     /// One event of the stream: what it tells of the session, and the actions it holds.
@@ -101,7 +119,8 @@ pub(crate) fn text_of(value: &Value) -> String {
 }
 
 /// Run `tool` once in `directory`, with `input` on stdin, for at most `time_left` seconds. Each
-/// line of the stream goes to `on_line` as it comes, and each action to `on_action`.
+/// line of the stream goes to `on_line` as it comes, each action to `on_action`, and the
+/// session's id to `on_session` once the stream names it.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     tool: &dyn AgentTool,
@@ -110,9 +129,11 @@ pub fn run(
     input: &str,
     directory: &Path,
     last_message: &Path,
+    tool_flags: &[String],
     time_left: f64,
     on_line: &mut dyn FnMut(&str),
     on_action: &mut dyn FnMut(&Action),
+    on_session: &mut dyn FnMut(&str),
 ) -> Session {
     let mut session = Session {
         stop_reason: "ended".into(),
@@ -120,7 +141,7 @@ pub fn run(
     };
     let limit = Duration::from_secs_f64(time_left.max(0.0));
     let finished = run_streaming(
-        tool.command(mode, settings, directory, last_message),
+        tool.command(mode, settings, directory, last_message, tool_flags),
         &tool.input(mode, input),
         limit,
         |line| {
@@ -128,9 +149,13 @@ pub fn run(
             let Ok(event) = serde_json::from_str::<Value>(line) else {
                 return;
             };
+            let named = session.id.is_some();
             for action in tool.read(&event, &mut session) {
                 session.actions += 1;
                 on_action(&action);
+            }
+            if let (false, Some(id)) = (named, &session.id) {
+                on_session(id);
             }
         },
     );

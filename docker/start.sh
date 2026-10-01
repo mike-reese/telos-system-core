@@ -2,11 +2,14 @@
 # The startup script. It runs once. It reads the two variables, writes the configuration file
 # read-only, and starts telos-system-core as the user `agent`, with a clear environment: the
 # process reads no variable, and nothing it starts inherits one of this script's. The script
-# gives it flags. Its records go to stdout. `catalog` prints the catalog. Any other command runs
-# as given.
+# gives it flags. Its records go to stdout. `catalog` prints the catalog, and `view <name>` one
+# view the catalog declares. Any other command runs as given.
 set -eu
 if [ "${1:-serve}" = catalog ]; then
   exec telos-system-core catalog
+fi
+if [ "${1:-serve}" = view ]; then
+  exec telos-system-core "$@"
 fi
 if [ "${1:-serve}" != serve ]; then
   exec "$@"

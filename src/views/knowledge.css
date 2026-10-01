@@ -1,0 +1,10 @@
+/* The knowledge graph: the bar, the graph, and the chosen item below. */
+.knowledge { display: grid; grid-template-rows: auto minmax(240px, 60%) 1fr; height: 100%; }
+.bar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 4px 8px; color: var(--muted); font-size: 11px; }
+.bar .read { color: var(--read); font-weight: 600; }
+.bar .write { color: var(--write); font-weight: 600; }
+#graph { min-height: 0; background: var(--paper); border-top: 1px solid var(--line); }
+.accesses { border-collapse: collapse; width: 100%; font-size: 11px; }
+.accesses th, .accesses td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line); }
+.accesses td.read { color: var(--read); }
+.accesses td.insert, .accesses td.update { color: var(--write); }

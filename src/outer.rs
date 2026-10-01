@@ -7,10 +7,15 @@
 //!
 //! A work order is data: a row in the store, with its brief. The brief's text and its files are
 //! kept under the data directory, one directory per work order. The agent works in the one
-//! workspace, the same for every work order.
+//! workspace, the same for every work order. While it works, the slot `agent_tools` may serve it
+//! tools on the store; the records it adds with them join the next pass at `interpret`.
+//!
+//! The loop's own store calls, outside any step, have the station `loop`: the work order row, the
+//! brief, the session lines, the two Truth reads between steps, and the knowledge count.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -19,15 +24,25 @@ use crate::agent::Action;
 use crate::composition::{BRIEFS_DIR, System};
 use crate::errors::{LoopEnd, Result};
 use crate::events::{
-    AgentActionRecord, AgentEnded, BriefRecord, Event, Measure, PromptEnded, PromptStarted,
-    WorkOrderRecord,
+    AgentActionRecord, AgentEnded, AgentStarted, BriefRecord, Event, Measure, PromptEnded,
+    PromptStarted, WorkOrderRecord,
 };
+use crate::knowledge::{ToolServer, WorkContext};
 use crate::steps::{OrderSummary, PromptState};
+use crate::store::{LOOP, Station};
 use crate::telemetry::StepContext;
-use crate::values::{Decision, Input, WorkOrder, WorkResult};
+use crate::values::{Decision, Input, Record, WorkOrder, WorkResult};
 
 /// The brief's text, in its work order's brief directory.
 pub const BRIEF_FILE: &str = "BRIEF.md";
+
+/// What starts a pass: the inputs ingest turns into records, and the records the agent added
+/// with its tools in the last work order, which are stored already.
+#[derive(Debug, Clone, Default)]
+pub struct Arrivals {
+    pub inputs: Vec<Input>,
+    pub added: Vec<Record>,
+}
 
 /// The steps of one pass, each run inside the recorder.
 struct Pass<'s> {
@@ -41,6 +56,11 @@ struct Pass<'s> {
 }
 
 impl<'s> Pass<'s> {
+    /// The station of a store call the loop makes outside any step.
+    fn station(&self) -> Station {
+        Station::new(LOOP, &self.prompt_id, self.pass, self.work_order_id.clone())
+    }
+
     fn step<T>(
         &mut self,
         name: &'static str,
@@ -48,6 +68,7 @@ impl<'s> Pass<'s> {
     ) -> Result<T> {
         self.system.deadline.check()?;
         let mut context = StepContext::new(
+            name,
             &self.prompt_id,
             self.pass,
             self.work_order_id.clone(),
@@ -78,21 +99,16 @@ pub fn run_prompt(system: &System, task: &str, prompt_id: &str) -> (String, Stri
         controls: system.configuration["controls"].clone(),
         limits: system.configuration["limits"].clone(),
     }));
-    let mut inputs = vec![Input::Prompt(task.to_string())];
+    let mut arrivals = Arrivals {
+        inputs: vec![Input::Prompt(task.to_string())],
+        added: vec![],
+    };
     let mut pass = 0;
     let end = loop {
         pass += 1;
         recorder.measure(Measure::Passes, pass as f64);
-        let mut run = Pass {
-            system,
-            prompt_id: prompt_id.to_string(),
-            pass,
-            work_order_id: None,
-            last_read: json!({}),
-            last_produced: json!({}),
-        };
-        match one_pass(system, &mut state, &mut run, inputs) {
-            Ok(next) => inputs = next,
+        match run_pass(system, &mut state, pass, arrivals) {
+            Ok(next) => arrivals = next,
             Err(end) => break end,
         }
     };
@@ -127,15 +143,34 @@ fn count(system: &System, measure: Measure, by: u64) {
     }
 }
 
-/// One pass. It returns the inputs of the next pass.
+/// One pass of the prompt in `state`, numbered `pass`. It returns what starts the next pass, or
+/// how the loop ended.
+pub fn run_pass(
+    system: &System,
+    state: &mut PromptState,
+    pass: i64,
+    arrivals: Arrivals,
+) -> Result<Arrivals> {
+    let mut run = Pass {
+        system,
+        prompt_id: state.prompt_id.clone(),
+        pass,
+        work_order_id: None,
+        last_read: json!({}),
+        last_produced: json!({}),
+    };
+    one_pass(system, state, &mut run, arrivals)
+}
+
 fn one_pass(
     system: &System,
     state: &mut PromptState,
     run: &mut Pass,
-    inputs: Vec<Input>,
-) -> Result<Vec<Input>> {
+    arrivals: Arrivals,
+) -> Result<Arrivals> {
     let recorder = &system.recorder;
     let forms = &system.forms;
+    let Arrivals { inputs, added } = arrivals;
     let exchanges = run.step("capture", |cx| forms.capture.run(cx))?;
     for exchange in &exchanges {
         recorder.emit(Event::Exchange(exchange.record(&run.prompt_id)));
@@ -144,13 +179,17 @@ fn one_pass(
     let mut inputs = inputs;
     inputs.extend(exchanges.into_iter().map(Input::Exchange));
     let records = run.step("ingest", |cx| forms.ingest.run(cx, &inputs))?;
-    let components = run.step("interpret", |cx| forms.interpret.run(cx, &records))?;
+    // The records the agent added are stored already: interpret reads them with the records
+    // ingest made, and retain stores only the ones ingest made.
+    let mut interpreted = records.clone();
+    interpreted.extend(added);
+    let components = run.step("interpret", |cx| forms.interpret.run(cx, &interpreted))?;
     run.step("retain", |cx| forms.retain.run(cx, &records, &components))?;
     recorder.measure(
         Measure::KnowledgeRecords,
-        system.store.knowledge_size()? as f64,
+        system.store.knowledge_size(&run.station())? as f64,
     );
-    let truth = system.store.current_statements()?;
+    let truth = system.store.current_statements(&run.station())?;
     let evidence = run.step("truth_evidence", |cx| {
         forms.truth_evidence.run(cx, &components, &truth)
     })?;
@@ -170,7 +209,7 @@ fn one_pass(
         Measure::OperationsDowngraded,
         run.last_produced["downgraded"].as_u64().unwrap_or(0),
     );
-    let truth = system.store.current_statements()?;
+    let truth = system.store.current_statements(&run.station())?;
     recorder.measure(Measure::TruthStatements, truth.len() as f64);
     let decision = run.step("decide", |cx| forms.decide.run(cx, state, &truth))?;
     let threshold = system.threshold();
@@ -233,13 +272,11 @@ fn issue(
         constraints: decision.constraints.clone(),
         brief_dir: brief_dir.display().to_string(),
     };
-    system
-        .store
-        .add_work_order(&order, &state.prompt_id, run.pass)?;
+    run.work_order_id = Some(order.work_order_id.clone());
+    system.store.add_work_order(&order, &run.station())?;
     system
         .store
         .commit(&format!("Work order {}", order.work_order_id))?;
-    run.work_order_id = Some(order.work_order_id.clone());
     system
         .forms
         .capture
@@ -267,23 +304,25 @@ fn write_file(path: &Path, text: &str) -> Result<()> {
     fs::write(path, text).map_err(|e| LoopEnd::failed("error", format!("{}: {e}", path.display())))
 }
 
-/// The inner loop: the agent does the work order. Its result is the next pass's input.
+/// The inner loop: the agent does the work order, with the tools `agent_tools` serves it. Its
+/// result and the records it added start the next pass.
 fn work(
     system: &System,
     state: &mut PromptState,
     run: &mut Pass,
     order: &WorkOrder,
     brief: crate::values::Brief,
-) -> Result<Vec<Input>> {
+) -> Result<Arrivals> {
     let recorder = &system.recorder;
     let brief_dir = PathBuf::from(&order.brief_dir);
     write_file(&brief_dir.join(BRIEF_FILE), &brief.text)?;
     for (relative, text) in &brief.files {
         write_file(&brief_dir.join(relative), text)?;
     }
+    let station = run.station();
     system
         .store
-        .set_brief(&order.work_order_id, &brief.text, brief.tokens())?;
+        .set_brief(&order.work_order_id, &brief.text, brief.tokens(), &station)?;
     recorder.measure(Measure::BriefTokens, brief.tokens() as f64);
     recorder.measure(Measure::BriefItems, brief.items.len() as f64);
     recorder.emit(Event::Brief(BriefRecord {
@@ -299,11 +338,13 @@ fn work(
     let mut store_error: Option<LoopEnd> = None;
     let mut on_line = |line: &str| {
         lines += 1;
-        if let Err(error) =
-            system
-                .store
-                .add_session_event(&order.work_order_id, lines, &system.agent.name, line)
-        {
+        if let Err(error) = system.store.add_session_event(
+            &order.work_order_id,
+            lines,
+            &system.agent.name,
+            line,
+            &station,
+        ) {
             store_error.get_or_insert(error);
         }
     };
@@ -319,16 +360,38 @@ fn work(
         recorder.measure(Measure::AgentActions, n as f64);
     };
     let left = system.deadline.check()?;
+    let session_id = Arc::new(Mutex::new(None));
+    let server = system
+        .forms
+        .agent_tools
+        .serve(WorkContext {
+            prompt_id: run.prompt_id.clone(),
+            pass: run.pass,
+            work_order_id: order.work_order_id.clone(),
+            session_id: session_id.clone(),
+        })
+        .map_err(|e| LoopEnd::failed("tool_error", format!("the tool server: {e}")))?;
+    let tools = server.as_ref().map(ToolServer::command);
+    let mut on_session = |id: &str| *session_id.lock().unwrap() = Some(id.to_string());
+    recorder.emit(Event::AgentStarted(AgentStarted {
+        prompt_id: run.prompt_id.clone(),
+        pass: run.pass,
+        work_order_id: order.work_order_id.clone(),
+        agent: system.agent.name.clone(),
+    }));
     let started = Instant::now();
     let result = system.agent.run(
         &brief.text,
         &system.workspace_dir,
         &brief_dir,
         left,
+        tools.as_ref(),
         &mut on_line,
         &mut on_action,
+        &mut on_session,
     );
     let seconds = started.elapsed().as_secs_f64();
+    let added = server.map(ToolServer::stop).unwrap_or_default();
     if let Some(error) = store_error {
         return Err(error);
     }
@@ -342,6 +405,7 @@ fn work(
         pass: run.pass,
         work_order_id: order.work_order_id.clone(),
         agent: system.agent.name.clone(),
+        session_id: result.session_id.clone(),
         stop_reason: result.stop_reason.clone(),
         exit_code: result.exit_code,
         actions: result.actions,
@@ -370,10 +434,13 @@ fn work(
         }
         _ => {}
     }
-    Ok(vec![Input::WorkResult(WorkResult {
-        work_order_id: order.work_order_id.clone(),
-        final_message: result.final_message,
-        stop_reason: result.stop_reason,
-        directory: system.workspace_dir.display().to_string(),
-    })])
+    Ok(Arrivals {
+        inputs: vec![Input::WorkResult(WorkResult {
+            work_order_id: order.work_order_id.clone(),
+            final_message: result.final_message,
+            stop_reason: result.stop_reason,
+            directory: system.workspace_dir.display().to_string(),
+        })],
+        added,
+    })
 }

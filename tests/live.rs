@@ -38,8 +38,10 @@ fn ended_by_the_time_limit(
         workspace.path(),
         scratch.path(),
         45.0,
+        None,
         &mut |_| {},
         &mut |_: &Action| {},
+        &mut |_| {},
     )
 }
 
@@ -136,4 +138,34 @@ fn a_codex_work_order_the_time_limit_ended_reports_its_tokens() {
     let run = ended_by_the_time_limit(Arc::new(CodexCli), "gpt-6-luna");
     assert_eq!(run.stop_reason, "time_limit", "{run:?}");
     assert!(run.usage.output_tokens > 0, "{:?}", run.usage);
+}
+
+const TOOL_TASK: &str = "Call your tool add_knowledge once, with the label `word` and the text \
+`kestrel`. Then reply with the word done.";
+
+/// A work order whose brief asks for one call of `add_knowledge`: the call is a row of
+/// `tool_calls`, written through the tool server the agent tool started from its flags.
+fn the_agent_adds_knowledge_through_its_tool(agent: &str, model: &str) {
+    let config = configuration(&[("agent_tools", "knowledge")], agent, model, "low", 300.0);
+    let mut running = Running::start(&config, "http://127.0.0.1:9", "container");
+    let records = running.run(TOOL_TASK, Duration::from_secs(320));
+    let added = records.iter().any(|r| {
+        r["event"] == "store_write"
+            && r["payload"]["table"] == "tool_calls"
+            && r["payload"]["rows"][0]["tool"] == "add_knowledge"
+            && r["payload"]["rows"][0]["error"].is_null()
+    });
+    assert!(added, "{}", terminal(&records));
+}
+
+#[test]
+#[ignore = "calls a model through the logged-in codex-cli"]
+fn codex_adds_knowledge_through_its_tool() {
+    the_agent_adds_knowledge_through_its_tool("codex-cli", "gpt-6-sol");
+}
+
+#[test]
+#[ignore = "calls a model through the logged-in claude-code"]
+fn claude_adds_knowledge_through_its_tool() {
+    the_agent_adds_knowledge_through_its_tool("claude-code", "claude-sonnet-5");
 }

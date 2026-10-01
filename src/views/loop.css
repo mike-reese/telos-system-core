@@ -1,0 +1,20 @@
+/* The loop: the ring of stations above, the record of the chosen station below. */
+.loop { display: grid; grid-template-rows: minmax(260px, 55%) 1fr; height: 100%; }
+#ring { width: 100%; height: 100%; display: block; }
+#ring .track { fill: none; stroke: var(--line); stroke-width: 1.5; }
+#ring .station { cursor: pointer; }
+#ring .station circle { fill: var(--paper); stroke: var(--line); stroke-width: 1.5; }
+#ring .station.ran circle { stroke: var(--accent); }
+#ring .station.lit circle { fill: var(--lit); stroke: var(--lit); }
+#ring .station.chosen circle { stroke-width: 3; }
+#ring .station .name { font-size: 10px; fill: var(--ink); }
+#ring .station .cost { font-size: 9px; fill: var(--muted); }
+#ring .station .number { font-size: 9px; fill: var(--muted); text-anchor: middle; dominant-baseline: central; }
+#ring .station.lit .number { fill: var(--paper); }
+#ring .centre { text-anchor: middle; }
+#ring .centre .big { font-size: 15px; font-weight: 600; fill: var(--ink); }
+#ring .centre .line { font-size: 11px; fill: var(--muted); }
+#ring .centre .now { font-size: 13px; fill: var(--lit); font-weight: 600; }
+.items { margin: 0; padding-left: 20px; }
+.items li { margin: 2px 0; }
+.items .tool { font-weight: 600; }

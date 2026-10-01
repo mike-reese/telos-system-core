@@ -272,6 +272,16 @@ pub struct ExchangeRecord {
     pub duration_ms: f64,
 }
 
+/// A step began. Its `step` record ends it.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StepStarted {
+    pub prompt_id: String,
+    pub pass: i64,
+    pub step: String,
+    pub form: String,
+    pub work_order_id: Option<String>,
+}
+
 /// One step call: what it read, what it made, its model calls, and its time.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct StepRecord {
@@ -313,6 +323,15 @@ pub struct BriefRecord {
     pub tokens: usize,
 }
 
+/// The agent tool starts one work order. Its `agent_ended` record ends it.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct AgentStarted {
+    pub prompt_id: String,
+    pub pass: i64,
+    pub work_order_id: String,
+    pub agent: String,
+}
+
 /// One thing the agent did.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AgentActionRecord {
@@ -332,6 +351,8 @@ pub struct AgentEnded {
     pub pass: i64,
     pub work_order_id: String,
     pub agent: String,
+    /// The tool's own id of the session: claude's session id, or codex's thread id.
+    pub session_id: Option<String>,
     pub stop_reason: String,
     pub exit_code: Option<i32>,
     pub actions: usize,
@@ -343,6 +364,38 @@ pub struct AgentEnded {
     pub stderr: String,
     /// The copy of the tool's own session file beside the brief, when the tool kept one.
     pub session_file: Option<String>,
+}
+
+/// One read of the store, by the station that made it.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StoreRead {
+    pub prompt_id: String,
+    pub pass: i64,
+    /// A step, `agent` for a tool call, or `loop` for the loop between steps.
+    pub station: String,
+    pub work_order_id: Option<String>,
+    /// The tool call that made the read, for the station `agent`.
+    pub tool_call_id: Option<String>,
+    pub table: String,
+    /// The ids of the rows the read returned; empty for a count.
+    pub ids: Vec<String>,
+}
+
+/// One write to the store, by the station that made it, with each row whole.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct StoreWrite {
+    pub prompt_id: String,
+    pub pass: i64,
+    /// A step, `agent` for a tool call, or `loop` for the loop between steps.
+    pub station: String,
+    pub work_order_id: Option<String>,
+    /// The tool call that made the write, for the station `agent`.
+    pub tool_call_id: Option<String>,
+    pub table: String,
+    /// `insert` or `update`.
+    pub operation: String,
+    /// Each row as it stands after the write, every column.
+    pub rows: Vec<Value>,
 }
 
 /// A prompt's loop ended.
@@ -370,11 +423,15 @@ pub struct PromptEnded {
 pub enum Event {
     PromptStarted(PromptStarted),
     Exchange(ExchangeRecord),
+    StepStarted(StepStarted),
     Step(StepRecord),
     WorkOrder(WorkOrderRecord),
     Brief(BriefRecord),
+    AgentStarted(AgentStarted),
     AgentAction(AgentActionRecord),
     AgentEnded(AgentEnded),
+    StoreRead(StoreRead),
+    StoreWrite(StoreWrite),
     PromptEnded(PromptEnded),
 }
 

@@ -75,7 +75,7 @@ fn a_captured_exchange_becomes_a_record_whose_source_is_the_environment() {
     ureq::get(&format!("{}/", proxy.url())).call().unwrap();
     let exchange = proxy.drain().remove(0);
     proxy.close();
-    let mut cx = StepContext::new("key", 1, None, Arc::new(Deadline::new(60.0)));
+    let mut cx = StepContext::new("ingest", "key", 1, None, Arc::new(Deadline::new(60.0)));
     let ingest = EnvelopeIngest {
         ids: Arc::new(Ids::default()),
     };
