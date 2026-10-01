@@ -1,0 +1,20 @@
+/* The browser: a tab strip and an address bar over the newest frame, the tool calls beside it. */
+.browser { display: grid; grid-template-rows: auto 1fr; height: 100%; }
+.chrome { background: var(--pale); border-bottom: 1px solid var(--line); padding: 6px 8px 8px; }
+.tabs { display: flex; gap: 4px; overflow-x: auto; }
+.tab { flex: 0 1 200px; min-width: 90px; padding: 4px 8px; border: 1px solid var(--line); border-bottom: none;
+  background: var(--ground); color: var(--muted); cursor: pointer; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; border-radius: 6px 6px 0 0; font: inherit; text-align: left; }
+.tab.shown { background: var(--paper); color: var(--ink); font-weight: 600; }
+.tab.pinned::before { content: "● "; color: var(--accent); }
+.address { display: flex; gap: 6px; align-items: center; background: var(--paper); border: 1px solid var(--line);
+  border-radius: 14px; padding: 3px 10px; margin-top: 4px; }
+.address code { overflow-wrap: anywhere; }
+.address .lock { color: var(--muted); }
+.body { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); min-height: 0; }
+@media (max-width: 720px) { .body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; } }
+.screen { overflow: auto; padding: 8px; }
+.frame img { display: block; width: 100%; height: auto; border: 1px solid var(--line); background: #fff; }
+.info { color: var(--muted); margin: 4px 0 0; font-size: 12px; }
+.calls { border-top: none; border-left: 1px solid var(--line); }
+.calls .when { color: var(--muted); }

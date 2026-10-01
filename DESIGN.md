@@ -67,9 +67,10 @@ Each step is one of two kinds.
 | `context_select` | G | Every candidate. | `model`: the items the model labels governing or supporting; every candidate it leaves out is listed as excluded. |
 | `context_assemble` | M | The goal only, and the environment's address. | `structured`: goal, done condition, constraints, Truth, records inline and as files, capabilities, and the report format. |
 | `agent_tools` | agent | The agent gets no tools from the system: the plain agent. | `knowledge`: three tools on the store while the agent works: `read`, `discover`, and `add_knowledge`. |
+| `agent_browser` | agent | No browser starts, and the agent gets no browser tool. | `chromium`: one Chromium kept open for the agent from the prompt's start to its end, driven through Playwright's browser tool, every frame it paints recorded. |
 
-`agent_tools` is not a step and not in `STEPS`: it shapes the inner loop. With every slot at
-`null_form`, it too gives the agent nothing.
+`agent_tools` and `agent_browser` are not steps and not in `STEPS`: they shape the inner loop.
+With every slot at `null_form`, they too give the agent nothing.
 
 The agent is a control, `agent_harness`: `none` (no agent runs; the brief is kept in the work
 order's brief directory), `codex-cli`, or `claude-code`. The model calls of the learned steps
@@ -130,6 +131,37 @@ stores only the records `ingest` made.
 
 The data directory is the system's own. Whoever runs the process decides what to keep of it.
 
+## The browser
+
+With `agent_browser: chromium`, the main process starts one Chromium when a prompt starts,
+before the first work order, and stops it when the prompt ends, before the prompt's last
+records. It is the Chromium Playwright installs, on the path as `chromium`. It runs headless at
+1280×800, with its remote debugging port on `127.0.0.1` and its profile in a temporary directory
+outside the data directory, not kept; it runs with `--no-sandbox`, as Playwright launches it,
+since the container is the sandbox. Every work order finds the pages, cookies, and state the last
+one left. The agent reaches the environment at the same address the brief gives it.
+
+- **The stream.** The main process attaches to the browser over its debugging protocol, through
+  one synchronous websocket (`tungstenite`) read by one thread, and starts a screencast of every
+  page: JPEG at quality 60, at most 1280×800. Each `Page.screencastFrame` becomes one
+  `browser_frame` record (`page_id`, `data` in base64, the frame's own `metadata`) and is
+  acknowledged at once; no frame is dropped, and an idle page sends none. Each page opened,
+  navigated to another address, or closed becomes one `browser_page` record (`page_id`,
+  `happened`, `url`, and the `title` the browser reports at that moment). A later change of the
+  title alone prints no record.
+- **The tool.** For each work order the main process serves the tool server `browser` on
+  `browser.sock` in the data directory, reached through the same relay, `tools --socket`, as the
+  knowledge tools. For each connection it runs the installed `playwright-mcp --cdp-endpoint
+  <the browser's address>` as a child over stdio, in the workspace, and passes every line both
+  ways. The agent tool's MCP configuration holds both servers when both slots serve one. The
+  agent sees Playwright's own tools, with their own names and descriptions; the brief does not
+  name them. Each tool call is one row of `tool_calls` with its `store_write` record, of the
+  station `agent`, tied to its session and its work order, written when its reply comes back
+  and before the reply goes on.
+- **What is not seen.** A browser the agent starts in its own script is not the streamed one.
+  The agent can find the debugging port and attach its own Playwright to it: that browser is the
+  streamed one, so it is seen.
+
 ## The rules the mechanical steps keep
 
 1. **A source is fixed by the runtime, never by a model.** The prompt's principal is `owner`.
@@ -175,10 +207,14 @@ session lines, the two Truth reads between steps, and the knowledge count. Each 
 takes the caller's station, so the worker thread's session lines and the tool thread's calls
 never mix. A Dolt commit is not a row and prints nothing; the step record names it. The agent's session is recorded three times: raw, line by line, in `session_events`;
 as one `agent_action` record per tool call, with the command, file, or address it used and the
-whole output of a command; and as the tool's own session file, copied beside the brief as
+whole output of a command, and per message and per reasoning text the tool gives (codex's
+`reasoning` items, and each claude `thinking` block that has text); and as the tool's own session file, copied beside the brief as
 `session.jsonl` when the tool ends, for any reason. The agent's token counts come from that
 file, so a session the time limit ended still reports what it spent. Each captured exchange is
-one `exchange` record. Measurements carry the running totals:
+one `exchange` record. Each in-step model call keeps, on its entry in the step record's `calls`,
+the `reasoning` of its own stream: the text of each `reasoning` action, in order, `[]` when the
+tool gave none. With `agent_browser: chromium`, each page event is a `browser_page` record and
+each frame a `browser_frame` record, above. Measurements carry the running totals:
 tokens by step and in total, seconds by step, passes, work orders, Truth size, rejections,
 gate interventions, and the size of each brief.
 
@@ -201,7 +237,7 @@ adds nothing to the records.
 
 ## The views
 
-The catalog declares two views, `loop` and `knowledge`. `telos-system-core view <name>` prints
+The catalog declares four views, `loop`, `knowledge`, `browser`, and `passes`. `telos-system-core view <name>` prints
 one self-contained HTML document: its scripts and styles inline, nothing loaded. Its sources
 are under `src/views/`, joined at compile time; Cytoscape.js is vendored in
 `src/views/vendor/`, with its licence. A view's only input is the messages of its parent
@@ -225,6 +261,23 @@ that line arrived. Both work in light and dark.
   does not fill. Cytoscape's `cose` lays out the first draw; a later node is placed next to a
   neighbour. A click on a node shows the item whole and every read and write of it, with the
   station, the pass, the tool call, and the time.
+- `browser` looks like the browser: a tab strip and an address bar from the `browser_page`
+  records, and the newest `browser_frame` of the tab shown, which is the tab with the newest frame
+  unless a click picks another. Beside it, the browser tool calls in order, each with its
+  arguments, its result, and its time: the rows of `tool_calls` whose tool Playwright names
+  `browser_*`.
+- `passes` shows each loop pass as one column, in order, the running pass live. Each column
+  shows its stations, each with its seconds and tokens: in (the records `ingest` made, by
+  principal, with the records the agent added), interpret (the components, by kind), Truth (the
+  operations proposed, applied, and rejected, and the statements added or changed), decide (the
+  form, the route, the goal, the confidence, the reasons, and the gate's verdict), context
+  (what was offered, kept, and excluded, with reasons), and the agent (the work order, its
+  seconds, its tokens, its count of actions and tool calls, and its report). Underneath, for the
+  pass a click selects (the newest until a click), its sessions: every in-step model call with
+  its exact prompt, its reply, and its reasoning; every read of the pass, each step's `read` and
+  each `store_read`; the agent's session in order, its messages, reasoning, actions, and tool
+  calls, knowledge and browser, each with its arguments and result; and the agent's report and
+  token counts. Every value is whole.
 
 ## Limits of this version
 

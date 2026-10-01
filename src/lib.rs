@@ -5,6 +5,7 @@
 //! standard form, chosen by the configuration. See `DESIGN.md`.
 
 pub mod agent;
+pub mod browser;
 pub mod capture;
 pub mod composition;
 pub mod contract;

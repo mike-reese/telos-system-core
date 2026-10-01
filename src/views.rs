@@ -13,6 +13,8 @@ pub fn document(name: &str) -> Option<&'static str> {
     match name {
         "loop" => Some(LOOP),
         "knowledge" => Some(KNOWLEDGE),
+        "browser" => Some(BROWSER),
+        "passes" => Some(PASSES),
         _ => None,
     }
 }
@@ -46,4 +48,20 @@ const KNOWLEDGE: &str = page!(
     include_str!("views/vendor/cytoscape.min.js"),
     include_str!("views/view.js"),
     include_str!("views/knowledge.js"),
+);
+
+const BROWSER: &str = page!(
+    "The browser",
+    include_str!("views/browser.css"),
+    include_str!("views/browser.html"),
+    include_str!("views/view.js"),
+    include_str!("views/browser.js"),
+);
+
+const PASSES: &str = page!(
+    "The passes",
+    include_str!("views/passes.css"),
+    include_str!("views/passes.html"),
+    include_str!("views/view.js"),
+    include_str!("views/passes.js"),
 );

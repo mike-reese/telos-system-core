@@ -2,7 +2,7 @@
 //! composition root, the way a form is chosen for a slot. An adapter holds all that differs from
 //! one tool to another: the command of a work order and of a model call, the event stream it
 //! writes, the actions and the last message in that stream, its own session file, and the flags
-//! that give a work order the system's tool server.
+//! that give a work order the system's tool servers.
 //!
 //! The token counts come from the tool's session file. The tool writes it while it works, so a
 //! session the time limit ended still reports what it spent up to its last response. The counts
@@ -69,11 +69,11 @@ pub trait AgentTool: Send + Sync {
         last_message: &Path,
         tool_flags: &[String],
     ) -> Command;
-    /// The flags that give a work order the system's tool server. A tool that reads its servers
-    /// from a file gets the file written into `scratch`.
+    /// The flags that give a work order the system's tool servers. A tool that reads its
+    /// servers from a file gets the file written into `scratch`.
     fn tool_flags(
         &self,
-        server: &ToolServerCommand,
+        servers: &[ToolServerCommand],
         scratch: &Path,
     ) -> std::io::Result<Vec<String>>;
     /// The text on stdin: the brief of a work order, or the prompt of a call.
@@ -97,6 +97,8 @@ pub struct Session {
     pub error: Option<String>,
     pub usage: Usage,
     pub actions: usize,
+    /// The text of each `reasoning` action of the stream, in order.
+    pub reasoning: Vec<String>,
     pub exit_code: Option<i32>,
     /// `ended`, `time_limit`, or `tool_error`.
     pub stop_reason: String,
@@ -104,6 +106,25 @@ pub struct Session {
     pub stderr: String,
     /// The tool's own session file, where the tool keeps it.
     pub file: Option<PathBuf>,
+}
+
+impl Session {
+    /// One line of the tool's stream: what it tells of the session, and its actions, counted,
+    /// with the text of each `reasoning` action kept in order. A line that is not JSON holds
+    /// none.
+    pub fn read_line(&mut self, tool: &dyn AgentTool, line: &str) -> Vec<Action> {
+        let Ok(event) = serde_json::from_str::<Value>(line) else {
+            return vec![];
+        };
+        let actions = tool.read(&event, self);
+        for action in &actions {
+            self.actions += 1;
+            if action.tool == "reasoning" {
+                self.reasoning.push(action.reference.clone());
+            }
+        }
+        actions
+    }
 }
 
 pub(crate) fn count(value: &Value, key: &str) -> u64 {
@@ -146,12 +167,8 @@ pub fn run(
         limit,
         |line| {
             on_line(line);
-            let Ok(event) = serde_json::from_str::<Value>(line) else {
-                return;
-            };
             let named = session.id.is_some();
-            for action in tool.read(&event, &mut session) {
-                session.actions += 1;
+            for action in session.read_line(tool, line) {
                 on_action(&action);
             }
             if let (false, Some(id)) = (named, &session.id) {

@@ -8,6 +8,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::agent::Agent;
+use crate::browser::{self, AgentBrowser, ChromiumBrowser, NoBrowser};
 use crate::capture::{Capture, CaptureProxy, NoCapture};
 use crate::contract;
 use crate::errors::{BuildError, LoopEnd, Result};
@@ -91,6 +92,8 @@ pub struct Forms {
     pub context_assemble: Box<dyn Assemble>,
     /// Not a step: what the agent gets from the system while it works.
     pub agent_tools: Box<dyn AgentTools>,
+    /// Not a step: the browser the agent gets from the system while it works.
+    pub agent_browser: Box<dyn AgentBrowser>,
 }
 
 /// The running counts of the process, for the measurements.
@@ -147,6 +150,7 @@ impl System {
     }
 
     pub fn close(&self) {
+        self.forms.agent_browser.close();
         self.forms.capture.close();
         self.store.close();
     }
@@ -293,6 +297,8 @@ pub fn build_system(
         scratch_root: scratch.path().to_path_buf(),
     });
     let ids = Arc::new(Ids::default());
+    let executable =
+        std::env::current_exe().map_err(|e| BuildError(format!("the path of this binary: {e}")))?;
     let form = |slot: &str| chosen[slot].name;
     let c = &configuration;
     let capture: Box<dyn Capture> = match form("capture") {
@@ -376,10 +382,20 @@ pub fn build_system(
                 store: store.clone(),
                 ids: ids.clone(),
                 socket: data_dir.join(SOCKET_FILE),
-                executable: std::env::current_exe()
-                    .map_err(|e| BuildError(format!("the path of this binary: {e}")))?,
+                executable: executable.clone(),
             }),
             _ => Box::new(NoTools),
+        },
+        agent_browser: match form("agent_browser") {
+            "chromium" => Box::new(ChromiumBrowser::new(
+                recorder.clone(),
+                store.clone(),
+                ids.clone(),
+                data_dir.join(browser::SOCKET_FILE),
+                executable,
+                workspace_dir.to_path_buf(),
+            )),
+            _ => Box::new(NoBrowser),
         },
     };
     let time_limit = configuration["limits"]["time_limit_s"]

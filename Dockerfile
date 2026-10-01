@@ -15,7 +15,8 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs && touch src/lib.rs \
 COPY src src
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked
 
-# The run stage: the binary, Dolt, the two agent tools, Playwright with Chromium, and curl.
+# The run stage: the binary, Dolt, the two agent tools, Playwright with Chromium and its browser
+# tool, and curl.
 # codex-cli is the host's, copied from the `codex` context; the image pins no version of it.
 FROM node:22-bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
@@ -35,13 +36,20 @@ RUN curl -fsSL https://github.com/dolthub/dolt/releases/download/v2.3.5/dolt-lin
  && mv /tmp/dolt-linux-amd64/bin/dolt /usr/local/bin/dolt \
  && rm -rf /tmp/dolt-linux-amd64 \
  && dolt version
-# claude-code, and Playwright with Chromium for the agent.
-RUN npm install -g @anthropic-ai/claude-code playwright \
+# claude-code; Playwright with its Chromium; and Playwright's browser tool, `@playwright/mcp`,
+# the newest at this build, with no version pinned. The Chromium has two users: the agent, and
+# the slot `agent_browser`, which starts it as `chromium` and drives it through the browser
+# tool. The tool attaches to that running Chromium over the debugging protocol, so no second
+# browser is downloaded for it. The layer ends with the tool's version, so the build log names it.
+RUN npm install -g @anthropic-ai/claude-code playwright @playwright/mcp@latest \
  && npx playwright install --with-deps chromium \
  && chmod -R a+rX /ms-playwright \
+ && ln -s /ms-playwright/chromium-*/chrome-linux*/chrome /usr/local/bin/chromium \
  && npm cache clean --force \
  && rm -rf /var/lib/apt/lists/* \
- && claude --version
+ && claude --version \
+ && chromium --version \
+ && playwright-mcp --version
 # codex-cli, from the named context `codex`: the directory that holds `bin/codex`,
 # `codex-package.json`, `codex-path`, and `codex-resources`, as the host installs it. The
 # binary is static and finds the two directories beside itself.

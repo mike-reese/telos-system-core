@@ -398,6 +398,30 @@ pub struct StoreWrite {
     pub rows: Vec<Value>,
 }
 
+/// A page of the agent's browser opened, navigated to another address, or closed.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct BrowserPage {
+    /// The browser's own id of the page.
+    pub page_id: String,
+    /// `opened`, `navigated`, or `closed`.
+    pub happened: String,
+    pub url: String,
+    /// The title the browser reported for the page at that moment.
+    pub title: String,
+}
+
+/// One frame the browser painted for a page, as its screencast sent it.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct BrowserFrame {
+    /// The browser's own id of the page.
+    pub page_id: String,
+    /// The JPEG, in base64: quality 60, at most 1280×800.
+    pub data: String,
+    /// The frame's own metadata, as the browser sent it: the size of the device, the scroll
+    /// offsets, the scale, and the time of the frame.
+    pub metadata: Value,
+}
+
 /// A prompt's loop ended.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct PromptEnded {
@@ -432,6 +456,8 @@ pub enum Event {
     AgentEnded(AgentEnded),
     StoreRead(StoreRead),
     StoreWrite(StoreWrite),
+    BrowserPage(BrowserPage),
+    BrowserFrame(BrowserFrame),
     PromptEnded(PromptEnded),
 }
 

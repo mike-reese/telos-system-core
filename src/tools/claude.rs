@@ -19,7 +19,7 @@ use crate::process;
 
 pub struct ClaudeCode;
 
-/// The file of the tool server, in the work order's own directory.
+/// The file of the tool servers, in the work order's own directory.
 pub const MCP_CONFIG: &str = "mcp.json";
 
 impl ClaudeCode {
@@ -67,15 +67,22 @@ impl AgentTool for ClaudeCode {
     /// claude reads its servers from a file: `mcp.json` in `scratch`, and no other server.
     fn tool_flags(
         &self,
-        server: &ToolServerCommand,
+        servers: &[ToolServerCommand],
         scratch: &Path,
     ) -> std::io::Result<Vec<String>> {
         let file = scratch.join(MCP_CONFIG);
-        let config = json!({"mcpServers": {server.name.as_str(): {
-            "type": "stdio",
-            "command": server.command,
-            "args": server.args,
-        }}});
+        let servers: serde_json::Map<String, Value> = servers
+            .iter()
+            .map(|server| {
+                let entry = json!({
+                    "type": "stdio",
+                    "command": server.command,
+                    "args": server.args,
+                });
+                (server.name.clone(), entry)
+            })
+            .collect();
+        let config = json!({"mcpServers": servers});
         fs::write(&file, serde_json::to_string_pretty(&config)?)?;
         Ok(vec![
             "--mcp-config".into(),
@@ -139,6 +146,14 @@ pub fn actions(event: &Value) -> Vec<Action> {
                 actions.push(Action::new(&text_of(&block["name"]), reference));
             }
             Some("text") => actions.push(Action::new("message", text_of(&block["text"]))),
+            // The reasoning the tool gives, as codex gives its `reasoning` items. A block whose
+            // text is empty adds nothing.
+            Some("thinking") => {
+                let text = text_of(&block["thinking"]);
+                if !text.is_empty() {
+                    actions.push(Action::new("reasoning", text));
+                }
+            }
             _ => {}
         }
     }

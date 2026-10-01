@@ -1,0 +1,19 @@
+/* The passes: one column per pass on top, the sessions of the chosen pass below. */
+.passes { display: grid; grid-template-rows: minmax(240px, 55%) 1fr; height: 100%; }
+.timeline { display: grid; grid-template-rows: auto 1fr; min-height: 0; padding: 6px 8px 0; }
+.timeline .bar { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.timeline .hint { color: var(--muted); font-size: 12px; }
+.columns { display: flex; gap: 8px; overflow: auto; padding-bottom: 8px; align-items: flex-start; }
+.column { flex: 0 0 250px; background: var(--paper); border: 1px solid var(--line); cursor: pointer; }
+.column.chosen { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.column.running .head { background: var(--lit); color: var(--paper); }
+.column .head { padding: 4px 8px; background: var(--pale); font-weight: 600; display: flex; justify-content: space-between; }
+.station { padding: 4px 8px; border-top: 1px solid var(--line); }
+.station.lit { background: color-mix(in srgb, var(--lit) 14%, transparent); }
+.station .name { font-weight: 600; display: flex; justify-content: space-between; gap: 6px; }
+.station .cost { font-weight: 400; color: var(--muted); font-size: 11px; white-space: nowrap; }
+.station .line { color: var(--ink); overflow-wrap: anywhere; margin: 1px 0; }
+.station .line.muted { color: var(--muted); }
+.sessions h3 { margin-top: 14px; }
+.sessions .call { margin: 6px 0 10px; }
+.sessions .when { color: var(--muted); }

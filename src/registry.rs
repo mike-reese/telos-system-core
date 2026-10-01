@@ -256,6 +256,20 @@ pub const SLOTS: &[SlotSpec] = &[
             ),
         ],
     },
+    SlotSpec {
+        name: "agent_browser",
+        kind: "agent",
+        description: "The browser the agent gets from the system while it works.",
+        forms: &[
+            null("No browser starts, and the agent gets no browser tool."),
+            standard(
+                "chromium",
+                "One Chromium kept open for the agent until the prompt ends, driven through Playwright's browser tool; every frame it paints is recorded.",
+                &[],
+                false,
+            ),
+        ],
+    },
 ];
 
 /// The views: pages the image prints with `view <name>` that draw the system's own records.
@@ -269,6 +283,16 @@ pub const VIEWS: &[(&str, &str, &str)] = &[
         "knowledge",
         "The knowledge graph",
         "Records, parts, statements, and work orders with their links: filled by the reads that chose them, ringed by every read and write.",
+    ),
+    (
+        "browser",
+        "The browser",
+        "The agent's browser: its tabs and address, the newest frame of the page shown, and the browser tool calls beside it.",
+    ),
+    (
+        "passes",
+        "The passes",
+        "Each loop pass as one column of its stations, with seconds and tokens; a click opens the pass's model calls, reads, and agent session underneath.",
     ),
 ];
 

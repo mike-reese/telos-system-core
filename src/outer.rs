@@ -8,7 +8,9 @@
 //! A work order is data: a row in the store, with its brief. The brief's text and its files are
 //! kept under the data directory, one directory per work order. The agent works in the one
 //! workspace, the same for every work order. While it works, the slot `agent_tools` may serve it
-//! tools on the store; the records it adds with them join the next pass at `interpret`.
+//! tools on the store; the records it adds with them join the next pass at `interpret`. The slot
+//! `agent_browser` may open one browser before the first pass, serve the agent its browser tool
+//! in each work order, and close the browser before the prompt's last records.
 //!
 //! The loop's own store calls, outside any step, have the station `loop`: the work order row, the
 //! brief, the session lines, the two Truth reads between steps, and the knowledge count.
@@ -104,14 +106,22 @@ pub fn run_prompt(system: &System, task: &str, prompt_id: &str) -> (String, Stri
         added: vec![],
     };
     let mut pass = 0;
-    let end = loop {
-        pass += 1;
-        recorder.measure(Measure::Passes, pass as f64);
-        match run_pass(system, &mut state, pass, arrivals) {
-            Ok(next) => arrivals = next,
-            Err(end) => break end,
-        }
+    let end = match system.forms.agent_browser.open() {
+        Err(error) => LoopEnd::failed(
+            "browser_error",
+            format!("the browser did not start: {error}"),
+        ),
+        Ok(()) => loop {
+            pass += 1;
+            recorder.measure(Measure::Passes, pass as f64);
+            match run_pass(system, &mut state, pass, arrivals) {
+                Ok(next) => arrivals = next,
+                Err(end) => break end,
+            }
+        },
     };
+    // The browser's last frame comes before the prompt's end and its terminal.
+    system.forms.agent_browser.close();
     let elapsed_s = system.deadline.elapsed();
     let (tokens, loop_tokens, agent_tokens, seconds) = recorder.totals();
     recorder.emit(Event::PromptEnded(PromptEnded {
@@ -361,17 +371,25 @@ fn work(
     };
     let left = system.deadline.check()?;
     let session_id = Arc::new(Mutex::new(None));
-    let server = system
+    let context = WorkContext {
+        prompt_id: run.prompt_id.clone(),
+        pass: run.pass,
+        work_order_id: order.work_order_id.clone(),
+        session_id: session_id.clone(),
+    };
+    let knowledge = system
         .forms
         .agent_tools
-        .serve(WorkContext {
-            prompt_id: run.prompt_id.clone(),
-            pass: run.pass,
-            work_order_id: order.work_order_id.clone(),
-            session_id: session_id.clone(),
-        })
+        .serve(context.clone())
         .map_err(|e| LoopEnd::failed("tool_error", format!("the tool server: {e}")))?;
-    let tools = server.as_ref().map(ToolServer::command);
+    let browser = system
+        .forms
+        .agent_browser
+        .serve(context)
+        .map_err(|e| LoopEnd::failed("tool_error", format!("the browser tool server: {e}")))?;
+    let mut tools = vec![];
+    tools.extend(knowledge.as_ref().map(ToolServer::command));
+    tools.extend(browser.as_ref().map(ToolServer::command));
     let mut on_session = |id: &str| *session_id.lock().unwrap() = Some(id.to_string());
     recorder.emit(Event::AgentStarted(AgentStarted {
         prompt_id: run.prompt_id.clone(),
@@ -385,13 +403,18 @@ fn work(
         &system.workspace_dir,
         &brief_dir,
         left,
-        tools.as_ref(),
+        &tools,
         &mut on_line,
         &mut on_action,
         &mut on_session,
     );
     let seconds = started.elapsed().as_secs_f64();
-    let added = server.map(ToolServer::stop).unwrap_or_default();
+    let added = knowledge
+        .map(|server| server.stop().added())
+        .unwrap_or_default();
+    if let Some(server) = browser {
+        server.stop();
+    }
     if let Some(error) = store_error {
         return Err(error);
     }

@@ -24,6 +24,21 @@ fn with_every_slot_at_null_the_agent_reads_the_prompt_and_nothing_else() {
 }
 
 #[test]
+fn with_the_agent_browser_at_null_no_browser_starts() {
+    // With `chromium`, the browser's first page is a `browser_page` record at the prompt's start.
+    let mut running = Running::start(&null_configuration(), "http://127.0.0.1:9", "local");
+    let records = running.run(TASK, WAIT);
+    let browser: Vec<&str> = records
+        .iter()
+        .filter_map(|r| r["event"].as_str())
+        .filter(|event| event.starts_with("browser_"))
+        .collect();
+    assert_eq!(terminal(&records)["status"], "completed");
+    assert!(browser.is_empty(), "{browser:?}");
+    assert!(!running.data.join("browser.sock").exists());
+}
+
+#[test]
 fn the_plain_agent_loop_is_one_work_order_in_two_passes() {
     let records =
         Running::start(&null_configuration(), "http://127.0.0.1:9", "local").run(TASK, WAIT);

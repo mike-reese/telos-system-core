@@ -49,11 +49,15 @@ impl Usage {
     }
 }
 
-/// One call: the exact prompt, the exact reply, the counts, and how long it took.
+/// One call: the exact prompt, the exact reply, the reasoning the tool gave, the counts, and how
+/// long it took.
 #[derive(Debug, Clone, Default)]
 pub struct ModelCall {
     pub prompt: String,
     pub reply: String,
+    /// The text of each `reasoning` action of the call's own stream, in order; empty when the
+    /// tool gave none.
+    pub reasoning: Vec<String>,
     pub usage: Usage,
     pub duration_ms: f64,
     pub error: Option<String>,
@@ -64,6 +68,7 @@ impl ModelCall {
         serde_json::json!({
             "prompt": self.prompt,
             "reply": self.reply,
+            "reasoning": self.reasoning,
             "usage": self.usage.to_json(),
             "duration_ms": self.duration_ms,
             "error": self.error,
@@ -165,6 +170,7 @@ impl ModelClient {
         call.duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 1000.0).round() / 1000.0;
         call.usage = session.usage;
         call.reply = session.final_message;
+        call.reasoning = session.reasoning;
         if session.stop_reason == "time_limit" {
             call.error = Some("time limit".into());
             let end =

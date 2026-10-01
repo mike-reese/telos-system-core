@@ -63,22 +63,26 @@ impl AgentTool for CodexCli {
         }
     }
 
-    /// codex runs with `--ignore-user-config`, so the server comes as two `-c` overrides: its
+    /// codex runs with `--ignore-user-config`, so each server comes as two `-c` overrides: its
     /// command and its arguments, each a TOML value.
     fn tool_flags(
         &self,
-        server: &ToolServerCommand,
+        servers: &[ToolServerCommand],
         _scratch: &Path,
     ) -> std::io::Result<Vec<String>> {
-        let name = &server.name;
-        let command = serde_json::to_string(&server.command.display().to_string())?;
-        let args = serde_json::to_string(&server.args)?;
-        Ok(vec![
-            "-c".into(),
-            format!("mcp_servers.{name}.command={command}"),
-            "-c".into(),
-            format!("mcp_servers.{name}.args={args}"),
-        ])
+        let mut flags = vec![];
+        for server in servers {
+            let name = &server.name;
+            let command = serde_json::to_string(&server.command.display().to_string())?;
+            let args = serde_json::to_string(&server.args)?;
+            flags.extend([
+                "-c".into(),
+                format!("mcp_servers.{name}.command={command}"),
+                "-c".into(),
+                format!("mcp_servers.{name}.args={args}"),
+            ]);
+        }
+        Ok(flags)
     }
 
     fn read(&self, event: &Value, session: &mut Session) -> Vec<Action> {

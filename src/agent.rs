@@ -4,8 +4,8 @@
 //! and each tool call is also handed on as one normalized action: the tool, and the command,
 //! file, or address it used. The run ends when the tool exits or when the time is up. The tool's
 //! own session file is kept beside the brief, and its token counts come from that file, so a
-//! run the time limit ended still reports what it spent. With the system's tool server, the
-//! tool gets the flags that start it.
+//! run the time limit ended still reports what it spent. With the system's tool servers, the
+//! tool gets the flags that start them.
 
 use std::fs;
 use std::path::Path;
@@ -80,9 +80,9 @@ impl Agent {
 
     /// Do one work order in `directory`, the workspace, with the brief on stdin. `scratch` is
     /// the work order's own directory outside the workspace: the tool's last message is read
-    /// there, and the copy of its session file is kept there. `tools` is the system's tool
-    /// server, when the agent gets it. The session's id goes to `on_session` once the tool's
-    /// stream names it. `none` returns at once, with no model call.
+    /// there, and the copy of its session file is kept there. `tools` are the system's tool
+    /// servers the agent gets, none or more. The session's id goes to `on_session` once the
+    /// tool's stream names it. `none` returns at once, with no model call.
     #[allow(clippy::too_many_arguments)]
     pub fn run(
         &self,
@@ -90,7 +90,7 @@ impl Agent {
         directory: &Path,
         scratch: &Path,
         time_left: f64,
-        tools: Option<&ToolServerCommand>,
+        tools: &[ToolServerCommand],
         on_line: &mut dyn FnMut(&str),
         on_action: &mut dyn FnMut(&Action),
         on_session: &mut dyn FnMut(&str),
@@ -102,15 +102,18 @@ impl Agent {
                 ..AgentRun::default()
             };
         };
-        let flags = match tools.map(|server| tool.tool_flags(server, scratch)) {
-            None => vec![],
-            Some(Ok(flags)) => flags,
-            Some(Err(error)) => {
-                return AgentRun {
-                    stop_reason: "tool_error".into(),
-                    stderr: format!("the tool server's flags: {error}"),
-                    ..AgentRun::default()
-                };
+        let flags = if tools.is_empty() {
+            vec![]
+        } else {
+            match tool.tool_flags(tools, scratch) {
+                Ok(flags) => flags,
+                Err(error) => {
+                    return AgentRun {
+                        stop_reason: "tool_error".into(),
+                        stderr: format!("the tool servers' flags: {error}"),
+                        ..AgentRun::default()
+                    };
+                }
             }
         };
         let session = tools::run(

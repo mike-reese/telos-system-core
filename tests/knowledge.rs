@@ -189,7 +189,7 @@ fn a_record_the_agent_adds_reaches_interpret_at_the_next_pass_once_and_is_stored
     let reply: Value =
         serde_json::from_str(replies[1]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     let added_id = reply["record_id"].as_str().unwrap().to_string();
-    let added = server.stop();
+    let added = server.stop().added();
     // Pass 2: the work result and the added record. The plain decide ends the loop as done.
     let end = run_pass(
         &system,
@@ -250,7 +250,9 @@ fn codex_takes_the_tool_server_from_the_flags_of_a_work_order() {
             "/var/lib/system/tools.sock".into(),
         ],
     };
-    let flags = CodexCli.tool_flags(&server, scratch.path()).unwrap();
+    let flags = CodexCli
+        .tool_flags(std::slice::from_ref(&server), scratch.path())
+        .unwrap();
     let output = command("codex")
         .args(["mcp", "get", "knowledge", "--json"])
         .args(&flags)
@@ -263,5 +265,32 @@ fn codex_takes_the_tool_server_from_the_flags_of_a_work_order() {
     assert_eq!(
         got["transport"]["args"],
         json!(["tools", "--socket", "/var/lib/system/tools.sock"])
+    );
+}
+
+#[test]
+fn codex_takes_the_browser_server_beside_the_knowledge_server_from_the_flags() {
+    let scratch = tempfile::tempdir().unwrap();
+    let server = |name: &str, socket: &str| ToolServerCommand {
+        name: name.into(),
+        command: Path::new(BINARY).to_path_buf(),
+        args: vec!["tools".into(), "--socket".into(), socket.into()],
+    };
+    let servers = [
+        server("knowledge", "/var/lib/system/tools.sock"),
+        server("browser", "/var/lib/system/browser.sock"),
+    ];
+    let flags = CodexCli.tool_flags(&servers, scratch.path()).unwrap();
+    let output = command("codex")
+        .args(["mcp", "get", "browser", "--json"])
+        .args(&flags)
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let got: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        got["transport"]["args"],
+        json!(["tools", "--socket", "/var/lib/system/browser.sock"])
     );
 }

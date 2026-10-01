@@ -185,6 +185,38 @@
         "properties": {
           "event": {
             "type": "string",
+            "const": "browser_page"
+          },
+          "payload": {
+            "$ref": "#/$defs/BrowserPage"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "const": "browser_frame"
+          },
+          "payload": {
+            "$ref": "#/$defs/BrowserFrame"
+          }
+        },
+        "required": [
+          "event",
+          "payload"
+        ]
+      },
+      {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
             "const": "prompt_ended"
           },
           "payload": {
@@ -738,6 +770,55 @@
           "table",
           "operation",
           "rows"
+        ]
+      },
+      "BrowserPage": {
+        "description": "A page of the agent's browser opened, navigated to another address, or closed.",
+        "type": "object",
+        "properties": {
+          "page_id": {
+            "description": "The browser's own id of the page.",
+            "type": "string"
+          },
+          "happened": {
+            "description": "`opened`, `navigated`, or `closed`.",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "title": {
+            "description": "The title the browser reported for the page at that moment.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_id",
+          "happened",
+          "url",
+          "title"
+        ]
+      },
+      "BrowserFrame": {
+        "description": "One frame the browser painted for a page, as its screencast sent it.",
+        "type": "object",
+        "properties": {
+          "page_id": {
+            "description": "The browser's own id of the page.",
+            "type": "string"
+          },
+          "data": {
+            "description": "The JPEG, in base64: quality 60, at most 1280×800.",
+            "type": "string"
+          },
+          "metadata": {
+            "description": "The frame's own metadata, as the browser sent it: the size of the device, the scroll\noffsets, the scale, and the time of the frame."
+          }
+        },
+        "required": [
+          "page_id",
+          "data",
+          "metadata"
         ]
       },
       "PromptEnded": {

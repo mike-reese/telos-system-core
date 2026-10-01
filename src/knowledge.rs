@@ -9,6 +9,10 @@
 //!
 //! A record the agent adds is stored at once, with the principal `agent` and the channel `tool`.
 //! It joins the next pass's records at `interpret`; `retain` does not store it again.
+//!
+//! The socket and the relay serve any tool server of the system: a `Connection` says what the
+//! main process does with each connection. The knowledge tools answer each line themselves; the
+//! browser tool passes each line to its own child (`browser.rs`).
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
@@ -141,6 +145,24 @@ pub struct Knowledge {
     added: Mutex<Vec<Record>>,
 }
 
+/// What a tool server does with each connection of `tools --socket`.
+pub trait Connection: Send + Sync + 'static {
+    /// The name of the server, as the agent tool lists it.
+    fn name(&self) -> &'static str;
+    /// Answer one connection until it closes.
+    fn serve(&self, stream: UnixStream);
+}
+
+impl Connection for Knowledge {
+    fn name(&self) -> &'static str {
+        SERVER_NAME
+    }
+
+    fn serve(&self, stream: UnixStream) {
+        answer_lines(self, stream);
+    }
+}
+
 impl Knowledge {
     pub fn new(store: Arc<Store>, ids: Arc<Ids>, context: WorkContext) -> Self {
         Knowledge {
@@ -149,6 +171,11 @@ impl Knowledge {
             context,
             added: Mutex::new(vec![]),
         }
+    }
+
+    /// The records the agent added, in order. Each is returned once.
+    pub fn added(&self) -> Vec<Record> {
+        self.added.lock().unwrap().drain(..).collect()
     }
 
     /// One tool call: its reads and writes, then its row in `tool_calls`. It returns the result,
@@ -383,14 +410,14 @@ impl Knowledge {
 /// step; it shapes the inner loop.
 pub trait AgentTools: Send + Sync {
     /// Start serving one work order, or None when the agent gets no tools.
-    fn serve(&self, context: WorkContext) -> io::Result<Option<ToolServer>>;
+    fn serve(&self, context: WorkContext) -> io::Result<Option<ToolServer<Knowledge>>>;
 }
 
 /// `null_form`: the agent gets no tools. The plain agent.
 pub struct NoTools;
 
 impl AgentTools for NoTools {
-    fn serve(&self, _context: WorkContext) -> io::Result<Option<ToolServer>> {
+    fn serve(&self, _context: WorkContext) -> io::Result<Option<ToolServer<Knowledge>>> {
         Ok(None)
     }
 }
@@ -405,36 +432,36 @@ pub struct KnowledgeTools {
 }
 
 impl AgentTools for KnowledgeTools {
-    fn serve(&self, context: WorkContext) -> io::Result<Option<ToolServer>> {
+    fn serve(&self, context: WorkContext) -> io::Result<Option<ToolServer<Knowledge>>> {
         let knowledge = Knowledge::new(self.store.clone(), self.ids.clone(), context);
         ToolServer::start(&self.socket, &self.executable, knowledge).map(Some)
     }
 }
 
-/// The socket the main process serves while an agent works.
-pub struct ToolServer {
+/// The socket the main process serves while an agent works, for one tool server.
+pub struct ToolServer<C: Connection> {
     socket: PathBuf,
     executable: PathBuf,
-    knowledge: Arc<Knowledge>,
+    connection: Arc<C>,
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
     streams: Arc<Mutex<Vec<UnixStream>>>,
     workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
 
-impl ToolServer {
+impl<C: Connection> ToolServer<C> {
     /// Listen on `socket` and answer each connection in a thread of its own. `executable` is
     /// the binary whose `tools` command reaches the socket.
-    pub fn start(socket: &Path, executable: &Path, knowledge: Knowledge) -> io::Result<ToolServer> {
+    pub fn start(socket: &Path, executable: &Path, connection: C) -> io::Result<ToolServer<C>> {
         let _ = fs::remove_file(socket);
         let listener = UnixListener::bind(socket)?;
-        let knowledge = Arc::new(knowledge);
+        let connection = Arc::new(connection);
         let stop = Arc::new(AtomicBool::new(false));
         let streams: Arc<Mutex<Vec<UnixStream>>> = Arc::new(Mutex::new(vec![]));
         let workers: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(vec![]));
         let accept = {
-            let (knowledge, stop, streams, workers) = (
-                knowledge.clone(),
+            let (connection, stop, streams, workers) = (
+                connection.clone(),
                 stop.clone(),
                 streams.clone(),
                 workers.clone(),
@@ -449,18 +476,18 @@ impl ToolServer {
                         continue;
                     };
                     streams.lock().unwrap().push(kept);
-                    let knowledge = knowledge.clone();
+                    let connection = connection.clone();
                     workers
                         .lock()
                         .unwrap()
-                        .push(thread::spawn(move || serve(&knowledge, stream)));
+                        .push(thread::spawn(move || connection.serve(stream)));
                 }
             })
         };
         Ok(ToolServer {
             socket: socket.to_path_buf(),
             executable: executable.to_path_buf(),
-            knowledge,
+            connection,
             stop,
             accept: Some(accept),
             streams,
@@ -471,7 +498,7 @@ impl ToolServer {
     /// The command the agent tool starts to reach this server.
     pub fn command(&self) -> ToolServerCommand {
         ToolServerCommand {
-            name: SERVER_NAME.into(),
+            name: self.connection.name().into(),
             command: self.executable.clone(),
             args: vec![
                 "tools".into(),
@@ -481,9 +508,8 @@ impl ToolServer {
         }
     }
 
-    /// Stop serving. No call is answered after it returns. It returns the records the agent
-    /// added, in order.
-    pub fn stop(mut self) -> Vec<Record> {
+    /// Stop serving. No call is answered after it returns. It returns what served the calls.
+    pub fn stop(mut self) -> Arc<C> {
         self.stop.store(true, Ordering::SeqCst);
         // One connection wakes the accept, which then sees the stop.
         if UnixStream::connect(&self.socket).is_ok()
@@ -499,12 +525,12 @@ impl ToolServer {
             let _ = worker.join();
         }
         let _ = fs::remove_file(&self.socket);
-        self.knowledge.added.lock().unwrap().drain(..).collect()
+        self.connection.clone()
     }
 }
 
 /// One connection: each line a JSON-RPC message, each answer one line back.
-fn serve(knowledge: &Knowledge, stream: UnixStream) {
+fn answer_lines(knowledge: &Knowledge, stream: UnixStream) {
     let Ok(mut out) = stream.try_clone() else {
         return;
     };
@@ -525,9 +551,9 @@ fn serve(knowledge: &Knowledge, stream: UnixStream) {
     let _ = out.shutdown(Shutdown::Both);
 }
 
-/// `telos-system-core tools --socket <path>`: the MCP server over stdio that the agent tool
-/// starts. Each line of stdin goes to the socket, and each line of the socket to stdout, which is
-/// the agent tool's pipe. It ends when the socket closes.
+/// `telos-system-core tools --socket <path>`: an MCP server over stdio that the agent tool
+/// starts, the same for every tool server. Each line of stdin goes to the socket, and each line
+/// of the socket to stdout, which is the agent tool's pipe. It ends when the socket closes.
 pub fn relay(socket: &Path) -> io::Result<()> {
     let stream = UnixStream::connect(socket)?;
     let mut to_socket = stream.try_clone()?;

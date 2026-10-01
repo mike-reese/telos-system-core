@@ -38,7 +38,7 @@ fn ended_by_the_time_limit(
         workspace.path(),
         scratch.path(),
         45.0,
-        None,
+        &[],
         &mut |_| {},
         &mut |_: &Action| {},
         &mut |_| {},
