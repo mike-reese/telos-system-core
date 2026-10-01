@@ -52,7 +52,7 @@ the environment replies that the word is correct.";
 #[ignore = "calls a model through the logged-in codex-cli"]
 fn every_standard_form_with_codex_posts_the_word_and_ends_done() {
     let environment = Environment::start();
-    let config = configuration(&standard_forms(), "codex-cli", "gpt-6-sol", "low", 1500.0);
+    let config = configuration(&standard_forms(), "codex-cli", "gpt-6-luna", "low", 1500.0);
     let mut running = Running::start(&config, &environment.url, "container");
     let records = running.run(TASK, Duration::from_secs(1600));
     assert_eq!(
@@ -161,7 +161,7 @@ fn the_agent_adds_knowledge_through_its_tool(agent: &str, model: &str) {
 #[test]
 #[ignore = "calls a model through the logged-in codex-cli"]
 fn codex_adds_knowledge_through_its_tool() {
-    the_agent_adds_knowledge_through_its_tool("codex-cli", "gpt-6-sol");
+    the_agent_adds_knowledge_through_its_tool("codex-cli", "gpt-6-luna");
 }
 
 #[test]
