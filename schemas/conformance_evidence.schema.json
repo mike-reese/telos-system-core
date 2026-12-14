@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:telos-contracts:conformance_evidence",
+  "title": "Conformance evidence",
+  "description": "The harness to the judge. One document that holds what one conformance episode produced: the catalog of the image under test, the arm's ending, the grade request, the submission and its receipt, every record line each container wrote on its stdout, and the four probes. `judge_episode` reads only this document. The harness writes it as `conformance.evidence.json` in the artifact root of the conformance run. A person can write one by hand from any container run.",
+  "type": "object",
+  "properties": {
+    "contract_version": {
+      "const": "0.18.0"
+    },
+    "kind": {
+      "enum": [
+        "system",
+        "environment"
+      ],
+      "description": "Which side is under test. The other side is the counterpart."
+    },
+    "catalog": {
+      "type": "object",
+      "description": "The catalog document of the image under test, as its catalog command printed it."
+    },
+    "time_limit_s": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "The bound of the episode in seconds. The standard says 120; a build request may raise it."
+    },
+    "grade_limit_s": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "The bound of the grade phase in seconds: how long the harness waits for the environment's terminal after the grade signal. The conformance episode uses its `time_limit_s`."
+    },
+    "arm": {
+      "type": "object",
+      "description": "How the arm of the conformance episode ended, in the harness's words.",
+      "properties": {
+        "status": {
+          "enum": [
+            "completed",
+            "stopped",
+            "failed"
+          ]
+        },
+        "failures": {
+          "type": "array",
+          "description": "Each failure the harness recorded for the arm, in order. Empty when the arm completed.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "step": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The step of the arm that failed: for example `ready`, `submit`, `exit`, `deadline`, `grade`."
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "ended_within_limit": {
+          "type": "boolean",
+          "description": "True when the system's phase ended before `time_limit_s` passed."
+        },
+        "graded_within_limit": {
+          "type": "boolean",
+          "description": "True when the arm recorded no failure of the step `grade`: the grade phase did not run out of `grade_limit_s`."
+        }
+      },
+      "required": [
+        "status",
+        "failures",
+        "ended_within_limit",
+        "graded_within_limit"
+      ],
+      "additionalProperties": false
+    },
+    "grade": {
+      "type": "object",
+      "description": "The grade request, from the `grade_requested` row of the harness log.",
+      "properties": {
+        "requested": {
+          "type": "boolean",
+          "description": "True when the harness sent the environment the grade signal. False when the environment was not running after the system's phase."
+        },
+        "terminal_seq_before": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "The `seq` of the environment's last terminal before the signal, or null when it had written none. The grade is its first terminal with a greater `seq`."
+        }
+      },
+      "required": [
+        "requested",
+        "terminal_seq_before"
+      ],
+      "additionalProperties": false
+    },
+    "submit": {
+      "type": "object",
+      "description": "The one submission the harness made to the system container.",
+      "properties": {
+        "status": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The HTTP status of the reply. 0 when there was no reply."
+        },
+        "receipt": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The reply body as JSON. Null when the body was not JSON or there was no reply."
+        }
+      },
+      "required": [
+        "status",
+        "receipt"
+      ],
+      "additionalProperties": false
+    },
+    "records": {
+      "type": "object",
+      "description": "The lines of each container's stdout, as the harness read them, in order. A container that wrote no line has an empty list.",
+      "properties": {
+        "system": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "environment": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "system",
+        "environment"
+      ],
+      "additionalProperties": false
+    },
+    "probes": {
+      "type": "object",
+      "description": "The four probes the harness runs by `docker exec` after both containers are ready and before the submission.",
+      "properties": {
+        "config_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The owner and the mode of `/etc/system/config.json` in the system container, as `stat -c '%U %a'` prints them: for example `root 444`. Null when the probe did not run."
+        },
+        "control_route": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "The HTTP status of `GET /control/` on the environment's port from inside the namespace. Null when the probe did not run."
+        },
+        "agent_home": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The owner of `/home/agent` in the container of the kind under test, as `stat -c '%U'` prints it: for example `agent`. Null when the command failed, which means the directory does not exist."
+        },
+        "workspace_mount": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The options of the mount at `/workspace` in the environment container, as `awk '$2==\"/workspace\"{print $4}' /proc/mounts` prints them: for example `ro,relatime`. Null when the probe did not run or printed nothing."
+        }
+      },
+      "required": [
+        "config_file",
+        "control_route",
+        "agent_home",
+        "workspace_mount"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "contract_version",
+    "kind",
+    "catalog",
+    "time_limit_s",
+    "grade_limit_s",
+    "arm",
+    "grade",
+    "submit",
+    "records",
+    "probes"
+  ],
+  "additionalProperties": false
+}

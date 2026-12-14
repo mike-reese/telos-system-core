@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:telos-contracts:work_result",
+  "title": "Work result",
+  "description": "The agent to Telos. The agent does not grade itself: Telos and the environment check the done claim.",
+  "type": "object",
+  "properties": {
+    "contract_version": {
+      "const": "0.18.0"
+    },
+    "result": {
+      "description": "Open content. Any JSON."
+    },
+    "evidence": {
+      "type": "array",
+      "description": "Open content for each item."
+    },
+    "new_observations": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "What the agent saw during the work: open content for each item, for example the URL and the body of a page."
+    },
+    "capabilities_built": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "Open content for each item."
+    },
+    "done_claim": {
+      "type": "boolean",
+      "description": "The agent claims that the done condition is met."
+    }
+  },
+  "required": [
+    "contract_version",
+    "result",
+    "evidence",
+    "new_observations",
+    "capabilities_built",
+    "done_claim"
+  ],
+  "additionalProperties": false
+}

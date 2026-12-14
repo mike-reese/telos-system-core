@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:telos-contracts:terminal",
+  "title": "Terminal",
+  "description": "The payload of a record whose event is `terminal`: the final word of a container, written when its work has ended and never before. A container may write it more than once; the last one is final. `status`, `completed`, and `score` are the only fields inside any payload that the harness reads.",
+  "type": "object",
+  "properties": {
+    "status": {
+      "enum": [
+        "completed",
+        "truncated",
+        "failed"
+      ],
+      "description": "How the work ended. `completed`: the work itself ended it, the goal met. `truncated`: a bound ended it before the goal: a time limit, a rule, a stop. `failed`: the writer could not do its work."
+    },
+    "completed": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Whether the work is complete. Null when the writer does not say."
+    },
+    "score": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "The score. The environment gives it, a number or null. The system's terminal has no `score` field: the score is never the system's."
+    },
+    "detail": {
+      "description": "Open JSON. Any JSON: for example the stop reason, or the answer key."
+    }
+  },
+  "required": [
+    "status",
+    "completed",
+    "detail"
+  ],
+  "additionalProperties": false
+}

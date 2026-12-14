@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:telos-contracts:configuration",
+  "title": "Configuration",
+  "description": "The configuration file of one arm of the system. The startup script writes it from SYSTEM_CONFIG, read-only. The system reads it once at start. It holds for every prompt of the arm. It has no defaults.",
+  "type": "object",
+  "properties": {
+    "slots": {
+      "type": "object",
+      "description": "A map from slot name to form and parameters.",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "form": {
+            "type": "string",
+            "minLength": 1
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "form",
+          "params"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "controls": {
+      "type": "object",
+      "description": "Declared controls. They are not slot forms.",
+      "properties": {
+        "agent_harness": {
+          "type": "string",
+          "minLength": 1
+        },
+        "model_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reasoning_effort": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The reasoning effort of the model, for example `medium`."
+        }
+      },
+      "required": [
+        "agent_harness",
+        "model_id",
+        "reasoning_effort"
+      ],
+      "additionalProperties": false
+    },
+    "model": {
+      "type": "object",
+      "description": "The id must be equal to controls.model_id.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "endpoint": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional. Where a system that calls a model itself reaches it. The agent tool named by controls.agent_harness needs none."
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "start_state": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The start state of Knowledge, Truth, and Capabilities: `empty` or the name of a snapshot."
+    },
+    "limits": {
+      "type": "object",
+      "description": "The limits of each loop. Telos gets no budget of attempts; attempts are the environment's own telemetry.",
+      "properties": {
+        "confidence_threshold": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "time_limit_s": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "spending_limit_usd": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "confidence_threshold",
+        "time_limit_s",
+        "spending_limit_usd"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "slots",
+    "controls",
+    "model",
+    "start_state",
+    "limits"
+  ],
+  "additionalProperties": false
+}

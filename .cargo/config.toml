@@ -1,4 +1,4 @@
-# The contract's JSON schemas for a local build: the schemas directory of the contracts
-# package. An image build sets CONTRACT_SCHEMAS itself, from the named context `contracts`.
+# Vendored contract JSON Schemas (from mike-reese/telos-contracts v0.18.0) for local and CI builds.
+# Container builds can still override CONTRACT_SCHEMAS via the environment (for example from a named context).
 [env]
-CONTRACT_SCHEMAS = "/home/mike/Work/Code/Personal/telos-contracts/schemas"
+CONTRACT_SCHEMAS = { value = "schemas", relative = true }

@@ -1,124 +1,112 @@
 # telos-system-core
 
-telos-system-core takes one declarative prompt and works toward it with no person in the loop.
-Each time new information arrives, it revises what it holds true, decides the next work, and
-gives that work, with the context it needs, to an agent tool. The agent acts on the environment.
-What the agent reports, and what it was observed to do, comes back as new information. It is
-one Rust binary. The design, its rules, and its store are in [DESIGN.md](DESIGN.md).
+`telos-system-core` is a single-binary Rust agent runtime. It takes one declarative prompt over HTTP and drives an agent tool toward that goal with no human in the loop. Each time new information arrives, the runtime updates a versioned Dolt store of knowledge and truth statements, decides the next work order, assembles a brief, and delegates execution to `codex-cli` or `claude-code`. Every event and measurement goes to stdout as contract-validated JSON lines.
 
-## What the process does
+See [DESIGN.md](DESIGN.md) for the full design specification and store rules.
 
-The process serves one front on `127.0.0.1:8090`. `POST /interface/submissions` with
-`{contract_version, task}` replies 201 with a receipt that names the prompt, and queues it. One
-worker runs the prompts in order. For each prompt the outer loop runs passes of twelve steps
-until it decides done, stops as blocked, reaches the time limit, or fails. A work order is a
-row of the store; its brief, the brief's files, and the copy of the agent's session file are
-kept in `briefs/<work order>/` of the data directory. The agent tool works in the one
-workspace, with the brief on stdin.
+## Architecture
 
-Every event goes to stdout, one JSON line each, and every line is checked against the
-contract's schemas before it is written: `ready` first, then a `step_started` and a `step`
-record per step call, an `agent_started` and an `agent_ended` record per work order, a
-`store_read` or `store_write` record for each read and write of the store with the station that
-made it,
-one `agent_action` record per tool call, message, or reasoning of the agent, one `exchange`
-record per captured request, with `agent_browser` at `chromium` one `browser_page` record per
-page opened, navigated, or closed and one `browser_frame` record per frame the browser paints,
-the measurements, the four core measurements, and one `terminal` when a prompt's loop
-ends. Nothing else goes to stdout. The events and measurements are types in `events.rs`, and
-`telemetry.schema.json` is their whole vocabulary. The store is one Dolt database served by
-`dolt sql-server`, in `store/` of the data directory, with its whole history.
+The crate is one Rust package (edition 2024, MSRV 1.88) spanning 30 source files and 9,209 lines under `src/` (`find src -name '*.rs' -print0 | xargs -0 wc -l`). It splits execution into an outer loop and an inner loop.
+
+- **Outer loop** (`src/outer.rs`, `src/steps/`). Runs 12 ordered steps per pass across `ingest`, `interpret`, `retain`, `truth_evidence`, `truth_judgment`, `truth_commit`, `decide`, `confidence_gate`, `context_retrieve`, `context_select`, `context_assemble`, and `capture`. Six steps are mechanical Rust code, and six are model calls validated against strict schemas.
+- **Inner loop** (`src/agent.rs`, `src/tools/`). Runs the configured agent tool (`codex-cli`, `claude-code`, or `none`) in the workspace with the assembled brief on stdin, copies the agent session file into `briefs/<work-order>/`, and records every action, message, and reasoning block.
+- **Dolt store** (`src/store.rs`). Runs a managed `dolt sql-server` under `<data-dir>/store/` with one database (`knowledge`) and eight tables (`information`, `components`, `statements`, `revisions`, `rejections`, `work_orders`, `session_events`, and `tool_calls`). Every write creates a Dolt commit.
+- **Recording proxy and browser capture** (`src/capture.rs`, `src/browser.rs`, `src/knowledge.rs`). Optionally routes environment traffic through a local HTTP capture proxy, exposes store MCP tools (`read`, `discover`, `add_knowledge`) over a Unix socket relay, and manages headless Chromium over the Chrome DevTools Protocol to stream JPEG frames and page events while relaying `@playwright/mcp`.
+- **Contract-validated telemetry and views** (`src/contract.rs`, `src/events.rs`, `src/telemetry.rs`, `src/inspect.rs`, `src/views.rs`). Validates every stdout JSON line against the embedded JSON Schemas before emitting it. `telemetry.schema.json` locks the event and measurement vocabulary. Four self-contained HTML views (`loop`, `knowledge`, `browser`, and `passes`) render recorded runs from stdout lines.
 
 ## Slots and forms
 
-Each slot has a `null_form` and one standard form. With every slot at `null_form`, the agent
-reads the prompt and nothing else, works once, and the loop ends.
+Each of the 14 configurable slots has a `null_form` and one standard form. With every slot set to `null_form`, the runtime sends the prompt verbatim to the agent once and stops.
 
-| Slot | `null_form` | Standard form and params |
-| --- | --- | --- |
-| `capture` | The agent gets the environment's own address; nothing is recorded. | `proxy`: a recording proxy in front of the environment; each exchange is kept whole. |
-| `ingest` | Each input is one raw record with no source. | `envelope`: records with a principal and a channel; the agent's report split into parts; evidence files read whole. |
-| `interpret` | Each record is one part of kind `unknown`. | `model`: one model call splits every record of the pass into typed parts. |
-| `retain` | Nothing is kept in Knowledge. | `dolt`: records and parts appended to Knowledge, one commit per pass. |
-| `truth_evidence` | Every current statement. | `model`: the statements each new part bears on. |
-| `truth_judgment` | Each new part becomes an accepted statement. | `model`: add, supersede, dispute, or retire, with support. |
-| `truth_commit` | Every operation whose target exists is applied. | `validated`: support, version, and authority rules. |
-| `decide` | The prompt is the first work order; after one result, done. | `model`: route, work order, action class, confidence. |
-| `confidence_gate` | The decision passes as is. | `threshold`: done needs an accepted statement; irreversible work below the threshold is held. `max_refusals`. |
-| `context_retrieve` | Every current statement. | `model`: statements and Knowledge records that might govern the work. |
-| `context_select` | Every candidate. | `model`: the items the model labels governing or supporting; the rest are listed as excluded. |
-| `context_assemble` | The goal and the environment's address. | `structured`: the work order, the Truth, records inline and as files, the report format. |
-| `agent_tools` | The agent gets no tools from the system. | `knowledge`: `read`, `discover`, and `add_knowledge` on the store while the agent works. |
-| `agent_browser` | No browser starts; the agent gets no browser tool. | `chromium`: one headless Chromium, 1280×800, open from the prompt's start to its end, driven through Playwright's browser tool; every frame it paints is a record. |
+| Slot | Kind | `null_form` | Standard form |
+| --- | --- | --- | --- |
+| `capture` | Mechanical | Gives the agent the direct environment URL. | `proxy` places a recording HTTP proxy in front of the environment and records each full exchange. |
+| `ingest` | Mechanical | Wraps each input as one raw record with no source. | `envelope` tags records with principal and channel, splits agent reports, and reads evidence files. |
+| `interpret` | Learned | Turns each record into one `unknown` part. | `model` splits records into typed parts (`observation`, `assertion`, `request`, `constraint`, `capability`, `artifact`). |
+| `retain` | Mechanical | Keeps nothing across passes. | `dolt` appends records and parts to Knowledge with one Dolt commit per pass. |
+| `truth_evidence` | Learned | Passes every current statement. | `model` selects the statements each new part bears on. |
+| `truth_judgment` | Learned | Accepts each new part as a statement. | `model` proposes add, supersede, dispute, or retire operations with support references. |
+| `truth_commit` | Mechanical | Applies every operation whose target exists. | `validated` checks support existence, version match, and authority rules before committing. |
+| `decide` | Learned | Sends the prompt as one work order, then finishes. | `model` chooses `done`, `blocked`, or one work order with action class and confidence. |
+| `confidence_gate` | Mechanical | Passes the decision unchanged. | `threshold` requires an accepted statement for `done`, downgrades low-confidence irreversible orders to investigations, and bounds refusals via `max_refusals`. |
+| `context_retrieve` | Learned | Returns every current statement. | `model` retrieves statements and Knowledge records relevant to the work order. |
+| `context_select` | Learned | Keeps every candidate. | `model` marks candidates as governing or supporting and logs excluded items. |
+| `context_assemble` | Mechanical | Writes only the goal and environment URL. | `structured` builds the brief with goal, done condition, constraints, Truth, inline records, files, and report format. |
+| `agent_tools` | Agent | Exposes no runtime tools to the agent. | `knowledge` serves `read`, `discover`, and `add_knowledge` over an MCP stdio relay. |
+| `agent_browser` | Agent | Starts no browser and exposes no browser tool. | `chromium` launches headless Chromium (1280x800), streams screencast frames and page events, and relays Playwright MCP calls. |
 
-Only `confidence_gate`'s `threshold` has a param; every other standard form takes `params: {}`.
-Every model call and every brief holds its inputs whole.
+Only `confidence_gate` with form `threshold` accepts a parameter (`max_refusals`). Controls select `agent_harness` (`none`, `codex-cli`, or `claude-code`), `model_id`, `reasoning_effort` (`low`, `medium`, or `high`), `limits.confidence_threshold`, and `limits.time_limit_s`.
 
-The controls: `agent_harness` is `none` (no agent runs; the brief is kept in the work order's
-brief directory), `codex-cli`, or `claude-code`. `model_id` names a model that tool reaches:
-`gpt-*` through codex-cli, `claude-*` through claude-code. `reasoning_effort` is `medium`,
-`low`, or `high`. The model forms use the same tool and model as the agent; with `none`, no
-model form can be chosen. `limits.confidence_threshold` is the gate's threshold, and
-`limits.time_limit_s` bounds each prompt.
+## Quickstart
 
-The measurements: tokens in total and by kind, tokens of the outer loop, of the agent, and of
-each model step, seconds of each step and of the agent, seconds since the submission
-(`elapsed_s`), the size of the latest brief, and the
-counts of passes, work orders, Knowledge records, Truth statements, captured exchanges, agent
-actions, rejected and downgraded operations, and gate interventions.
+Install Rust 1.88 or newer and [Dolt](https://github.com/dolthub/dolt) (`v2.3.5` is tested in CI and the container image).
 
-## The startup script
+1. Build the binary.
 
-`docker/start.sh` runs once. It reads `SYSTEM_CONFIG` and `ENVIRONMENT_URL`. It writes
-`SYSTEM_CONFIG` to `/etc/system/config.json`, owned by root and read-only, gives any login
-files in `/home/agent/.codex` and `/home/agent/.claude` to the user `agent`, and starts, as
-`agent`, with a clear environment (`env -i`, then `HOME`, `PATH`, `LANG`, and the Playwright and
-Node paths):
-
-```
-telos-system-core serve --config /etc/system/config.json --workspace-dir /workspace \
-  --data-dir /var/lib/system --environment-url "$ENVIRONMENT_URL" \
-  --host 127.0.0.1 --port 8090 --agent-sandbox container
+```sh
+cargo build --locked
 ```
 
-The process reads no variable, and nothing it starts inherits one of the script's. `catalog` as the container's command prints the catalog. The
-image holds the binary, Dolt, codex-cli, claude-code, Playwright with Chromium (on the path as
-`chromium`), Playwright's browser tool `@playwright/mcp` (the newest at the build, as
-`playwright-mcp`), curl, git, and jq. The build compiles the binary against the contract's JSON schemas, from the directory that
-`CONTRACT_SCHEMAS` names. codex-cli is copied from the named context `codex`, the install
-directory of the codex the harness's host runs, so the image carries the host's version and
-pins none.
+2. Inspect the emitted system catalog.
+
+```sh
+cargo run --locked -- catalog
+```
+
+3. Run the offline test suite (72 tests across 13 integration test files in `tests/`, excluding the 2 tests that invoke an installed `codex` binary and the 7 ignored live and browser tests).
+
+```sh
+cargo test --locked -- --skip codex_takes_the_
+```
+
+4. If `codex` is on your `PATH`, run all 74 non-ignored tests.
+
+```sh
+cargo test --locked
+```
+
+5. Check formatting and lints.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+To run the ignored browser test (`chromium` and `playwright-mcp` required on `PATH`) or live model tests (logged-in `codex-cli` and `claude-code` required), pass `-- --ignored`.
+
+```sh
+cargo test --test browser -- --ignored
+cargo test --test live -- --ignored
+```
+
+## Contract schemas
+
+`build.rs` embeds all 11 JSON Schema 2020-12 files from the directory named by `CONTRACT_SCHEMAS`. These schemas are vendored in [`schemas/`](schemas/) from [mike-reese/telos-contracts](https://github.com/mike-reese/telos-contracts) at tag `v0.18.0`. `.cargo/config.toml` points `CONTRACT_SCHEMAS` to `schemas` using `relative = true`, so local and CI builds work without external checkouts. Set `CONTRACT_SCHEMAS` in your environment to override the vendored directory. See [schemas/README.md](schemas/README.md) for refresh steps.
 
 ## Commands
 
-```
-cargo run -- catalog                            # the system catalog, as JSON
-cargo run -- view loop                          # one view the catalog declares, one HTML document
-cargo run -- tools --socket <path>              # a tool server over stdio; the agent tool starts it
-cargo run -- inspect <records file>            # each step's reads, the agent's reads, the station report
-cargo run -- inspect <file> --pass 2 --step decide  # one step's exact prompts and replies
-cargo run -- inspect <file> --reads             # every read of every agent action, classified
-cargo run -- inspect <file> --json              # the same report as JSON
-cargo test                                      # the tests; they need `dolt` and `codex` on the path
-TELEMETRY_SCHEMA_WRITE=1 cargo test --test vocabulary   # rewrite telemetry.schema.json
-cargo test --test live -- --ignored             # the live tests: real model calls, logged-in tools
-cargo test --test browser -- --ignored          # the browser test: `chromium` and `playwright-mcp` on the path
-cargo fmt --check && cargo clippy --all-targets -- -D warnings
-scripts/complexity.sh                           # cyclomatic complexity of every function
+`telos-system-core` provides five subcommands.
+
+```sh
+telos-system-core catalog
+telos-system-core view <loop|knowledge|browser|passes>
+telos-system-core tools --socket <path>
+telos-system-core serve --config <file> --workspace-dir <dir> --data-dir <dir> --environment-url <url>
+telos-system-core inspect <records-file> [--pass <n> --step <name>] [--reads] [--json]
 ```
 
-`inspect` reads the records back. For each pass it shows what each step read, produced, and
-cost, then the station report: the twelve steps and the agent as thirteen stations, each with
-its seconds, tokens, what it read and made, what it discarded, and what the next station took,
-and the station with the most of each. For each work order it shows what the brief offered and
-what the agent opened. `--json` gives the same report as JSON, with a `stations` array per pass.
+- `catalog` prints the contract-validated system catalog JSON.
+- `view <name>` prints one self-contained HTML document for the named view.
+- `tools --socket <path>` runs the stdio MCP relay used by `agent_tools` and `agent_browser`.
+- `serve` binds `127.0.0.1:8090` by default, accepts `POST /interface/submissions` with `{contract_version, task}`, replies `201` with a receipt, runs queued prompts sequentially, and writes JSON line records to stdout.
+- `inspect` summarizes pass costs, station reads, scrap counts, and classified agent reads from a `records.jsonl` file.
 
-`view <name>` prints one of the four views the catalog declares, `loop`, `knowledge`, `browser`,
-and `passes`: a page that draws this process's own records, given to it line by line.
-`tools --socket <path>` is an MCP server the agent tool starts: `knowledge` when `agent_tools` is
-`knowledge`, and `browser` when `agent_browser` is `chromium`. It passes each line to the socket
-the process serves while the agent works, and each reply back; for `browser` the process passes
-the lines on to its own `playwright-mcp` child. `DESIGN.md` says both in full. `docker/start.sh` passes `view` through as it passes `catalog`.
+To regenerate `telemetry.schema.json` after changing `src/events.rs`, run `TELEMETRY_SCHEMA_WRITE=1 cargo test --test vocabulary`. To inspect per-function cyclomatic complexity, run `scripts/complexity.sh` (requires `rust-code-analysis-cli` and `jq`).
 
-`scripts/complexity.sh` needs `rust-code-analysis-cli` (`cargo install rust-code-analysis-cli
---locked`) and `jq`.
+## Container runtime
+
+`Dockerfile` builds a release binary against the `contracts` build context and packages it on `node:22-bookworm-slim` alongside Dolt `v2.3.5`, `@anthropic-ai/claude-code`, Playwright with Chromium, `@playwright/mcp`, and a host-supplied `codex` context. `docker/start.sh` writes `SYSTEM_CONFIG` to `/etc/system/config.json`, fixes ownership on `/home/agent/.codex` and `/home/agent/.claude`, clears the environment with `env -i`, and starts `telos-system-core serve` as the `agent` user with `--agent-sandbox container`.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

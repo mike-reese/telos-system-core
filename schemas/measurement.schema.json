@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:telos-contracts:measurement",
+  "title": "Measurement",
+  "description": "The payload of a record whose event is `measurement`: a name and a number. The catalog of the image declares the name. The harness stores it and does not know what the name means.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A name the catalog of the image declares."
+    },
+    "value": {
+      "type": "number"
+    },
+    "of": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "The total, when one exists: 2 of 7. Null otherwise."
+    }
+  },
+  "required": [
+    "name",
+    "value",
+    "of"
+  ],
+  "additionalProperties": false
+}

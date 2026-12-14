@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:telos-contracts:record",
+  "title": "Record",
+  "description": "A container to the harness. One line of the container's stdout, written as the record happens and flushed at once. The header is the same for every record. The payload is open JSON, stored as is. Three event names are reserved: `ready`, whose payload is the empty object, and `measurement` and `terminal`, whose payloads have a schema.",
+  "type": "object",
+  "properties": {
+    "contract_version": {
+      "const": "0.18.0"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The line number. The first is 0. The step is 1. One sequence per container. A gap or a repeat means a line was taken or added."
+    },
+    "time": {
+      "type": "string",
+      "description": "UTC time, RFC 3339, with the letter Z.",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    },
+    "event": {
+      "type": "string",
+      "minLength": 1,
+      "description": "A name the repository chose. `ready`, `measurement`, and `terminal` are reserved."
+    },
+    "payload": {
+      "description": "Open JSON. For the three reserved event names, the payload has a fixed shape."
+    }
+  },
+  "required": [
+    "contract_version",
+    "seq",
+    "time",
+    "event",
+    "payload"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "event"
+        ],
+        "properties": {
+          "event": {
+            "const": "ready"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "The empty object. A container has nothing to say at that moment that the harness may read."
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "event"
+        ],
+        "properties": {
+          "event": {
+            "const": "measurement"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "urn:telos-contracts:measurement"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "event"
+        ],
+        "properties": {
+          "event": {
+            "const": "terminal"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "urn:telos-contracts:terminal"
+          }
+        }
+      }
+    }
+  ]
+}

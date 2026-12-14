@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:telos-contracts:submission_receipt",
+  "title": "Submission receipt",
+  "description": "The system to the harness. The reply 201 to POST /interface/submissions. `submission_id` is the system's own name for the prompt.",
+  "type": "object",
+  "properties": {
+    "contract_version": {
+      "const": "0.18.0"
+    },
+    "submission_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "required": [
+    "contract_version",
+    "submission_id"
+  ],
+  "additionalProperties": false
+}
